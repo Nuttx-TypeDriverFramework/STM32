@@ -1,0 +1,1500 @@
+{
+  "formatVersion": 1,
+  "moduleTarget": "NuttxModule::Stm32H7Soc",
+  "instances": [],
+  "memoryHooks": [
+    {
+      "stableName": "soc/h723/hook/cache",
+      "sourceFieldKey": {
+        "sourceKey": {
+          "namespaceBindingId": 0,
+          "recordId": 1180
+        },
+        "fieldId": 2
+      },
+      "value": {
+        "kind": "nativeScalarRef",
+        "header": "native/include/stm32h7_typed_cache.h",
+        "macro": "STM32H7_TYPED_CACHE_HOOK_ID",
+        "cType": "uint32_t"
+      }
+    }
+  ],
+  "facts": [
+    {
+      "stableName": "soc/h723/region/flash",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_FLASH_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_silicon.h",
+            "macro": "STM32H7_TYPED_H723_FLASH_BYTES",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 2
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 7
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 8
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/view/flash",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u64",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_FLASH_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_silicon.h",
+            "macro": "STM32H7_TYPED_H723_FLASH_BYTES",
+            "cType": "uint64_t"
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/edge/flash",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 5
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/region/axi-sram",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_AXI_SRAM_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_AXI_SRAM_SIZE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 2
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 7
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 8
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/view/axi-sram",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u64",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_AXI_SRAM_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_AXI_SRAM_SIZE",
+            "cType": "uint64_t"
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/edge/axi-sram",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/region/sram1",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 4
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM1_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM1_SIZE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 4
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 2
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 7
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 8
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/view/sram1",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 4
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 4
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u64",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM1_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM1_SIZE",
+            "cType": "uint64_t"
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/edge/sram1",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 4
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/region/sram2",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 5
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM2_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM2_SIZE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 5
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 2
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 7
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 8
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/view/sram2",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 5
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 5
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u64",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM2_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM2_SIZE",
+            "cType": "uint64_t"
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/edge/sram2",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 5
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/region/sram4",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 6
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM4_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM4_SIZE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 6
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 2
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 7
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1181
+            },
+            "fieldId": 8
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/view/sram4",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 6
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 6
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u64",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM4_BASE",
+            "cType": "uint64_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1177
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h723_memory.h",
+            "macro": "H723_SRAM4_SIZE",
+            "cType": "uint64_t"
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/edge/sram4",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 6
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 3
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1178
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/master/cortex-m7",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1167
+            },
+            "fieldId": 1
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_master.h",
+            "macro": "STM32H7_TYPED_CPU_MASTER_ID",
+            "cType": "uint32_t"
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1167
+            },
+            "fieldId": 2
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1167
+            },
+            "fieldId": 3
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1167
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u64",
+            "value": 0
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1167
+            },
+            "fieldId": 5
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 1
+          }
+        },
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1167
+            },
+            "fieldId": 6
+          },
+          "value": {
+            "kind": "literal",
+            "type": "u32",
+            "value": 0
+          }
+        }
+      ]
+    },
+    {
+      "stableName": "soc/h723/silicon/platform-id",
+      "fields": [
+        {
+          "sourceFieldKey": {
+            "sourceKey": {
+              "namespaceBindingId": 0,
+              "recordId": 1184
+            },
+            "fieldId": 4
+          },
+          "value": {
+            "kind": "nativeScalarRef",
+            "header": "native/include/stm32h7_typed_silicon.h",
+            "macro": "STM32H7_TYPED_H723_SILICON_PLATFORM_ID",
+            "cType": "uint32_t"
+          }
+        }
+      ]
+    }
+  ]
+}

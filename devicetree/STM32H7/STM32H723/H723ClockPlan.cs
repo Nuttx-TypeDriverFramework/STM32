@@ -1,0 +1,104 @@
+using System.Globalization;
+
+namespace ST.STM32.STM32H7.STM32H723;
+
+public sealed class H723ClockPlan : Stm32H7ClockPlan
+{
+    public const uint HsiHz = 64_000_000;
+    public override required uint HseCrystalHz { get; init; }
+    public required Pll1ClockSource Pll1Source { get; init; }
+    public required uint Pll1M { get; init; }
+    public required uint Pll1N { get; init; }
+    public required uint Pll1P { get; init; }
+    public required SystemClockSource SystemSource { get; init; }
+    public required uint CpuDivider { get; init; }
+    public required uint AhbDivider { get; init; }
+    public override required uint Apb1Divider { get; init; }
+    public override required uint Apb2Divider { get; init; }
+    public override required uint Apb3Divider { get; init; }
+    public override required uint Apb4Divider { get; init; }
+
+    public override uint CpuHz => SystemHz / CpuDivider;
+    public override uint HclkHz => CpuHz / AhbDivider;
+    public uint Pclk2Hz => HclkHz / Apb2Divider;
+    private uint PllSourceHz => Pll1Source == Pll1ClockSource.HseCrystal ? HseCrystalHz : HsiHz;
+    private ulong VcoHz => (ulong)(PllSourceHz / Pll1M) * Pll1N;
+    private uint SystemHz => SystemSource == SystemClockSource.Hsi ? HsiHz : (uint)(VcoHz / Pll1P);
+
+    public override void Validate()
+    {
+        static bool CoreDivider(uint divider) => divider is 1 or 2 or 4 or 8 or 16 or 64 or 128 or 256 or 512;
+        if (!Enum.IsDefined(Pll1Source) || !Enum.IsDefined(SystemSource) ||
+            HseCrystalHz == 0 || Pll1M is < 1 or > 63 || Pll1N is < 4 or > 512 ||
+            Pll1P is < 1 or > 128 || (Pll1P != 1 && Pll1P % 2 != 0) ||
+            PllSourceHz % Pll1M != 0 || PllSourceHz / Pll1M is < 2_000_000 or >= 4_000_000 ||
+            VcoHz is < 192_000_000 or > 836_000_000 || VcoHz % Pll1P != 0 ||
+            VcoHz / Pll1P > 550_000_000)
+            throw new InvalidDataException("OSCFG_CLOCK: PLL1 requires a 2 to <4 MHz input, wide VCO, and legal H723 PLL1P output");
+        if (!CoreDivider(CpuDivider) || !CoreDivider(AhbDivider) || SystemHz % CpuDivider != 0 ||
+            CpuHz % AhbDivider != 0 || HclkHz > 275_000_000)
+            throw new InvalidDataException("OSCFG_CLOCK: invalid H723 CPU or AHB frequency/divider");
+        foreach (var divider in new[] { Apb1Divider, Apb2Divider, Apb3Divider, Apb4Divider })
+            if (divider is not (1 or 2 or 4 or 8 or 16) || HclkHz % divider != 0 ||
+                HclkHz / divider > 137_500_000)
+                throw new InvalidDataException("OSCFG_CLOCK: invalid H723 APB frequency/divider");
+    }
+
+    public override IReadOnlyDictionary<string, string> HalFields(
+        IEnumerable<(UartPeripheral Instance, UartClockSource Source)> selection)
+    {
+        static string N(uint value) => value.ToString(CultureInfo.InvariantCulture);
+        var enabled = selection.ToArray();
+        UartClockSource Group(bool apb2)
+        {
+            var sources = enabled.Where(u => OnApb2(u.Instance) == apb2).Select(u => u.Source).Distinct().ToArray();
+            if (sources.Length > 1) throw new InvalidDataException("OSCFG_CLOCK: UARTs sharing an RCC mux must select the same source.");
+            return sources.Length == 1 ? sources[0] : apb2 ? UartClockSource.Pclk2 : UartClockSource.Pclk1;
+        }
+        const string vosScale = "PWR_REGULATOR_VOLTAGE_SCALE0";
+        (uint flashStepHz, uint maxHclkHz) = VosLimits(vosScale);
+        return new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["VosScale"] = vosScale,
+            ["FlashStepHz"] = N(flashStepHz),
+            ["MaxHclkHz"] = N(maxHclkHz),
+            ["PLLSource"] = Pll1Source == Pll1ClockSource.HseCrystal ? "RCC_PLLSOURCE_HSE" : "RCC_PLLSOURCE_HSI",
+            ["PLLM"] = N(Pll1M), ["PLLN"] = N(Pll1N), ["PLLP"] = N(Pll1P),
+            ["PLLRGE"] = "RCC_PLL1VCIRANGE_1",
+            ["SYSCLKSource"] = SystemSource == SystemClockSource.Pll1P ? "RCC_SYSCLKSOURCE_PLLCLK" : "RCC_SYSCLKSOURCE_HSI",
+            ["SYSCLKDivider"] = "RCC_SYSCLK_DIV" + N(CpuDivider),
+            ["AHBCLKDivider"] = "RCC_HCLK_DIV" + N(AhbDivider),
+            ["APB1CLKDivider"] = "RCC_APB1_DIV" + N(Apb1Divider),
+            ["APB2CLKDivider"] = "RCC_APB2_DIV" + N(Apb2Divider),
+            ["APB3CLKDivider"] = "RCC_APB3_DIV" + N(Apb3Divider),
+            ["APB4CLKDivider"] = "RCC_APB4_DIV" + N(Apb4Divider),
+            ["Usart16910ClockSelection"] = Group(true) == UartClockSource.Pclk2
+                ? "RCC_USART16910CLKSOURCE_D2PCLK2" : "RCC_USART16910CLKSOURCE_HSI",
+            ["Usart234578ClockSelection"] = Group(false) == UartClockSource.Pclk1
+                ? "RCC_USART234578CLKSOURCE_PCLK1" : "RCC_USART234578CLKSOURCE_HSI",
+            ["Usart16910KernelHz"] = N(Group(true) == UartClockSource.Hsi ? HsiHz : Pclk2Hz),
+            ["Usart234578KernelHz"] = N(Group(false) == UartClockSource.Hsi ? HsiHz : HclkHz / Apb1Divider)
+        };
+    }
+
+    private static (uint FlashStepHz, uint MaxHclkHz) VosLimits(string vosScale) => vosScale switch
+    {
+        "PWR_REGULATOR_VOLTAGE_SCALE0" => (70_000_000u, 275_000_000u),
+        "PWR_REGULATOR_VOLTAGE_SCALE1" => (70_000_000u, 225_000_000u),
+        "PWR_REGULATOR_VOLTAGE_SCALE2" => (55_000_000u, 165_000_000u),
+        "PWR_REGULATOR_VOLTAGE_SCALE3" => (45_000_000u, 135_000_000u),
+        _ => throw new InvalidDataException($"Unsupported STM32H723 VOS scale: {vosScale}.")
+    };
+
+    private static bool OnApb2(UartPeripheral instance) =>
+        H723HalRoutes.Uarts.TryGetValue(instance.Name, out var uart) ? uart.Apb2 :
+            throw new InvalidDataException($"OSCFG_CLOCK: unsupported H723 UART kernel clock for {instance.Name}");
+
+    public override uint UartKernelHz(UartPeripheral instance, UartClockSource source) => source switch
+    {
+        UartClockSource.Pclk1 when !OnApb2(instance) => HclkHz / Apb1Divider,
+        UartClockSource.Pclk2 when OnApb2(instance) => Pclk2Hz,
+        UartClockSource.Hsi => HsiHz,
+        _ => throw new InvalidDataException($"OSCFG_CLOCK: unsupported {instance.Name} kernel source")
+    };
+}

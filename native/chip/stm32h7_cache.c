@@ -1,0 +1,243 @@
+/* STM32H7 Cortex-M7 D-Cache maintenance ops & live MPU/SCB policy inspection */
+#include <nuttx/config.h>
+#include <nuttx/arch.h>
+#include <nuttx/cache.h>
+#include <nuttx/irq.h>
+#include <arch/chip/stm32h7_cache.h>
+#include <arch/chip/stm32h7_variant.h>
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "stm32h7_cmsis.h"
+
+#define CACHE_RES(c) ((os_result){ (c), OS_DOMAIN_MEMORY, 0u, 0u })
+
+static void stm32h7_dcache_clean(uintptr_t addr, size_t len)
+{
+  if (len > 0u)
+    {
+      up_clean_dcache(addr, addr + len);
+      __DSB();
+    }
+}
+
+static void stm32h7_dcache_invalidate(uintptr_t addr, size_t len)
+{
+  if (len > 0u)
+    {
+      up_invalidate_dcache(addr, addr + len);
+      __DSB();
+    }
+}
+
+const os_cache_ops g_stm32h7_cache_ops =
+{
+  .clean = stm32h7_dcache_clean,
+  .invalidate = stm32h7_dcache_invalidate
+};
+
+/* Decode ARMv7-M MPU RASR TEX/C/B per ARMv7-M ARM Table B3-13 */
+static uint8_t decode_mpu_rasr_policy(uint32_t rasr, bool force_wt)
+{
+  uint32_t tex = (rasr & MPU_RASR_TEX_Msk) >> MPU_RASR_TEX_Pos;
+  bool c = (rasr & MPU_RASR_C_Msk) != 0u;
+  bool b = (rasr & MPU_RASR_B_Msk) != 0u;
+
+  if (tex == 0u)
+    {
+      if (!c)
+        {
+          return OS_CACHE_POLICY_NONE;
+        }
+
+      if (!b)
+        {
+          return OS_CACHE_POLICY_WRITE_THROUGH;
+        }
+
+      return force_wt ? OS_CACHE_POLICY_WRITE_THROUGH :
+                        OS_CACHE_POLICY_WRITE_BACK;
+    }
+
+  if (tex == 1u)
+    {
+      if (c && b)
+        {
+          return force_wt ? OS_CACHE_POLICY_WRITE_THROUGH :
+                            OS_CACHE_POLICY_WRITE_BACK;
+        }
+
+      return OS_CACHE_POLICY_NONE;
+    }
+
+  if ((tex & 4u) != 0u)
+    {
+      /* TEX = 0b1BB: Cortex-M7 L1 D-Cache policy is governed by Inner C,B */
+      if (!c && !b)
+        {
+          return OS_CACHE_POLICY_NONE;
+        }
+
+      if (c && !b)
+        {
+          return OS_CACHE_POLICY_WRITE_THROUGH;
+        }
+
+      return force_wt ? OS_CACHE_POLICY_WRITE_THROUGH :
+                        OS_CACHE_POLICY_WRITE_BACK;
+    }
+
+  /* tex == 2 (Non-shared Device) or tex == 3 (Reserved) */
+  return OS_CACHE_POLICY_NONE;
+}
+
+/* Decode ARMv7-M default system address map (Table B3-1) under PRIVDEFENA */
+static uint8_t decode_default_map_policy(uintptr_t base, bool force_wt)
+{
+  switch ((uint32_t)base >> 29)
+    {
+      case 0u: /* 0x00000000..0x1FFFFFFF Code: WT */
+      case 4u: /* 0x80000000..0x9FFFFFFF External RAM: WT */
+        return OS_CACHE_POLICY_WRITE_THROUGH;
+      case 1u: /* 0x20000000..0x3FFFFFFF SRAM: WBWA */
+      case 3u: /* 0x60000000..0x7FFFFFFF External RAM: WBWA */
+        return force_wt ? OS_CACHE_POLICY_WRITE_THROUGH :
+                          OS_CACHE_POLICY_WRITE_BACK;
+      default: /* 0x40000000..0x5FFFFFFF Periph, 0xA0000000..0xFFFFFFFF Dev/Sys */
+        return OS_CACHE_POLICY_NONE;
+    }
+}
+
+os_result stm32h7_query_sram_cache_policy(uintptr_t base, size_t length,
+                                          uint8_t *out_policy,
+                                          uint16_t *out_line_bytes)
+{
+  irqstate_t flags;
+  uint64_t end64;
+  uint32_t ctrl;
+  uint32_t matched_rasr = 0u;
+  bool has_mpu_match = false;
+  bool partial_overlap = false;
+  bool dcache_on;
+  bool force_wt;
+  uint8_t policy;
+
+  if (out_policy == NULL || out_line_bytes == NULL || length == 0u ||
+      base > UINTPTR_MAX - (length - 1u))
+    {
+      return CACHE_RES(OS_INVALID_ARGUMENT);
+    }
+
+  end64 = (uint64_t)base + length;
+  flags = enter_critical_section();
+  ctrl = MPU->CTRL;
+  if ((ctrl & MPU_CTRL_ENABLE_Msk) != 0u)
+    {
+      uint32_t dregions =
+          (MPU->TYPE & MPU_TYPE_DREGION_Msk) >> MPU_TYPE_DREGION_Pos;
+      uint32_t saved_rnr = MPU->RNR;
+      uint32_t i;
+
+      if (dregions > 16u)
+        {
+          leave_critical_section(flags);
+          return CACHE_RES(OS_UNAVAILABLE);
+        }
+
+      for (i = 0u; i < dregions; i++)
+        {
+          uint32_t rasr;
+          uint32_t shift;
+          uint32_t srd;
+          uint64_t rbar;
+          uint64_t rend;
+
+          MPU->RNR = i;
+          rasr = MPU->RASR;
+          if ((rasr & MPU_RASR_ENABLE_Msk) == 0u)
+            {
+              continue;
+            }
+
+          shift = ((rasr & MPU_RASR_SIZE_Msk) >> MPU_RASR_SIZE_Pos) + 1u;
+          rbar = shift >= 32u ? 0u : (uint64_t)(MPU->RBAR & MPU_RBAR_ADDR_Msk);
+          rend = shift >= 32u ? (UINT64_C(1) << 32) :
+                                (rbar + (UINT64_C(1) << shift));
+          if (end64 <= rbar || (uint64_t)base >= rend)
+            {
+              continue;
+            }
+
+          srd = shift >= 8u ?
+                ((rasr & MPU_RASR_SRD_Msk) >> MPU_RASR_SRD_Pos) : 0u;
+          if (srd != 0u)
+            {
+              uint64_t ov_start = (uint64_t)base > rbar ? (uint64_t)base : rbar;
+              uint64_t ov_end = end64 < rend ? end64 : rend;
+              uint32_t first_sub = (uint32_t)((ov_start - rbar) >> (shift - 3u));
+              uint32_t last_sub =
+                  (uint32_t)(((ov_end - 1u) - rbar) >> (shift - 3u));
+              uint32_t touched =
+                  ((1u << (last_sub - first_sub + 1u)) - 1u) << first_sub;
+
+              if ((touched & ~srd) == 0u)
+                {
+                  /* All intersected subregions are disabled -> transparent */
+                  continue;
+                }
+
+              if ((touched & srd) != 0u)
+                {
+                  partial_overlap = true;
+                  continue;
+                }
+            }
+
+          if (rbar <= (uint64_t)base && end64 <= rend)
+            {
+              matched_rasr = rasr;
+              has_mpu_match = true;
+              partial_overlap = false;
+            }
+          else
+            {
+              partial_overlap = true;
+            }
+        }
+
+      MPU->RNR = saved_rnr;
+      if (partial_overlap ||
+          (!has_mpu_match && (ctrl & MPU_CTRL_PRIVDEFENA_Msk) == 0u))
+        {
+          leave_critical_section(flags);
+          return CACHE_RES(OS_CONFIG_CONFLICT);
+        }
+    }
+
+  if (!has_mpu_match &&
+      ((uint32_t)base >> 29) != ((uint32_t)(end64 - 1u) >> 29))
+    {
+      leave_critical_section(flags);
+      return CACHE_RES(OS_CONFIG_CONFLICT);
+    }
+
+  dcache_on = (SCB->CCR & SCB_CCR_DC_Msk) != 0u;
+  force_wt = (SCB->CACR & (SCB_CACR_FORCEWT_Msk | SCB_CACR_SIWT_Msk)) != 0u;
+  leave_critical_section(flags);
+
+  if (!dcache_on)
+    {
+      *out_policy = OS_CACHE_POLICY_NONE;
+      *out_line_bytes = 0u;
+      return OS_RESULT_OK;
+    }
+
+  policy = has_mpu_match ?
+           decode_mpu_rasr_policy(matched_rasr, force_wt) :
+           decode_default_map_policy(base, force_wt);
+
+  *out_policy = policy;
+  *out_line_bytes = policy == OS_CACHE_POLICY_NONE ?
+                    0u : STM32H7_DCACHE_LINE_BYTES;
+  return OS_RESULT_OK;
+}

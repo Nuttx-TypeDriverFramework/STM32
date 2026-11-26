@@ -12,7 +12,8 @@ nuttx_sdk_generate_package_registration(
 
 set(_module_dir "${CMAKE_INSTALL_DATADIR}/nuttx/modules/stm32h7")
 set(_config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/Stm32H7Soc")
-install(DIRECTORY native schema DESTINATION "${_module_dir}")
+install(DIRECTORY native devicetree host hal DESTINATION "${_module_dir}"
+        PATTERN "bin" EXCLUDE PATTERN "obj" EXCLUDE PATTERN "__pycache__" EXCLUDE)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/module.json" DESTINATION "${_module_dir}")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/Stm32H7SocRegister.cmake"
         DESTINATION "${_config_dir}")

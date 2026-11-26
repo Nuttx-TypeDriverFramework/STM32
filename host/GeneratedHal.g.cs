@@ -1,4 +1,4 @@
-// Generated from pinned STM32H723xx HAL/CMSIS. Do not edit.
+// Generated from pinned STM32H7xx HAL/CMSIS. Do not edit.
 namespace ST.STM32.STM32H7.Hal;
 public sealed class UartInit
 {

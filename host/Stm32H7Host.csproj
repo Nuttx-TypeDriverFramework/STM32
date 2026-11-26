@@ -3,8 +3,12 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <CSConfigRuntimeProject Condition="'$(CSConfigRuntimeProject)' == ''">../../../../../../nuttx/tools/CSConfig/Runtime/CSConfig.Runtime.csproj</CSConfigRuntimeProject>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tools/**/*.cs" />
+    <Compile Include="../devicetree/**/*.cs" />
+    <EmbeddedResource Include="../devicetree/vendor/**/*.xml" LogicalName="%(Filename)%(Extension)" />
+    <ProjectReference Include="$(CSConfigRuntimeProject)" />
   </ItemGroup>
 </Project>

@@ -13,19 +13,28 @@ internal static class Stm32HalInitGenerator
         ("Fdcan", "stm32h7xx_hal_fdcan.h")
     ];
 
-    internal static string Generate(string moduleRoot, string compiler)
+    internal static string DefaultPartDefine(string moduleRoot)
+    {
+        var umbrella = Path.Combine(moduleRoot, "hal", "CMSIS", "Device", "ST", "STM32H7xx", "Include", "stm32h7xx.h");
+        var text = File.ReadAllText(umbrella);
+        var match = Regex.Match(text, @"\bdefined\((STM32H7\w+xx)\)");
+        return match.Success ? match.Groups[1].Value : throw Bad("stm32h7xx.h lacks CMSIS part guard");
+    }
+
+    internal static string Generate(string moduleRoot, string compiler, string partDefine)
     {
         var inc = Path.Combine(moduleRoot, "hal", "STM32H7xx_HAL_Driver", "Inc");
         var cmsis = Path.Combine(moduleRoot, "hal", "CMSIS");
         var includes = new[] { "stm32h7xx_hal_uart.h", "stm32h7xx_hal_uart_ex.h",
-            "stm32h7xx_hal_spi.h", "stm32h7xx_hal_spi_ex.h", "stm32h7xx_hal_fdcan.h" };
+            "stm32h7xx_hal_spi.h", "stm32h7xx_hal_spi_ex.h", "stm32h7xx_hal_fdcan.h", "stm32h7xx_hal_dma.h" };
         var unit = string.Concat(includes.Where(name => File.Exists(Path.Combine(inc, name)))
             .Select(name => $"#include \"{name}\"\n"));
-        var expanded = Preprocess(compiler, inc, cmsis, unit, false);
-        var active = Regex.Matches(Preprocess(compiler, inc, cmsis, unit, true),
+        var expanded = Preprocess(compiler, inc, cmsis, partDefine, unit, false);
+        var defines = Preprocess(compiler, inc, cmsis, partDefine, unit, true);
+        var active = Regex.Matches(defines,
             @"^#define\s+([A-Za-z_]\w*)", RegexOptions.Multiline)
             .Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
-        var code = new StringBuilder("// Generated from pinned STM32H723xx HAL/CMSIS. Do not edit.\n")
+        var code = new StringBuilder("// Generated from pinned STM32H7xx HAL/CMSIS. Do not edit.\n")
             .AppendLine("namespace ST.STM32.STM32H7.Hal;");
         var projector = new StringBuilder("internal static class HalFieldProjector\n{\n");
         foreach (var (family, header) in Targets)
@@ -121,7 +130,8 @@ internal static class Stm32HalInitGenerator
                 code.AppendLine("}");
             }
         }
-        return code.Append(projector).AppendLine("}").ToString();
+        code.Append(projector).AppendLine("}");
+        return code.ToString();
     }
 
     private static Dictionary<string, (string Macro, string Source, int Line)[]> ParseGroups(
@@ -148,7 +158,7 @@ internal static class Stm32HalInitGenerator
         return result;
     }
 
-    private static string Preprocess(string compiler, string inc, string cmsis, string unit, bool macros)
+    private static string Preprocess(string compiler, string inc, string cmsis, string partDefine, string unit, bool macros)
     {
         var start = new ProcessStartInfo(compiler)
         {
@@ -156,7 +166,7 @@ internal static class Stm32HalInitGenerator
             RedirectStandardError = true, UseShellExecute = false
         };
         foreach (var arg in new[] { "-E", macros ? "-dM" : "-P", "-x", "c", "-",
-                     "-DSTM32H723xx", "-I" + inc,
+                     "-D" + partDefine, "-I" + inc,
                      "-I" + Path.Combine(cmsis, "Device", "ST", "STM32H7xx", "Include"),
                      "-I" + Path.Combine(cmsis, "Core", "Include") })
             start.ArgumentList.Add(arg);

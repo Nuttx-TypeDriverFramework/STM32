@@ -1,57 +1,97 @@
 if(CONFIG_TYPED_DRIVER_FRAMEWORK)
-  foreach(_legacy_uart_owner CONFIG_DEV_CONSOLE CONFIG_STANDARD_SERIAL
+  foreach(_legacy_uart_owner CONFIG_STANDARD_SERIAL
                              CONFIG_SERIAL_CONSOLE
                              CONFIG_USART1_SERIAL_CONSOLE
                              CONFIG_USART1_SERIALDRIVER)
     if(${_legacy_uart_owner})
       message(FATAL_ERROR
-        "H723 typed USART1 requires the legacy serial/console owner disabled: ${_legacy_uart_owner}")
+        "STM32H7 typed UART requires legacy serial/console disabled: ${_legacy_uart_owner}")
     endif()
   endforeach()
 endif()
 
-target_sources(arch PRIVATE
-  stm32h7_start.c
-  stm32_allocateheap.c
-  stm32_typed_cpu_master.c
-  stm32_typed_cache.c
-  stm32_typed_silicon.c)
-target_include_directories(arch PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../include")
-set(_cmsis "${CMAKE_CURRENT_LIST_DIR}/../../hal/CMSIS")
-set_source_files_properties(
-  "${CMAKE_CURRENT_LIST_DIR}/stm32_typed_silicon.c"
-  TARGET_DIRECTORY arch PROPERTIES
-  INCLUDE_DIRECTORIES "${_cmsis}/Core/Include;${_cmsis}/Device/ST/STM32H7xx/Include")
+set(_stm32h7_cmsis "${CMAKE_CURRENT_LIST_DIR}/../../hal/CMSIS")
+set(_stm32h7_hal "${CMAKE_CURRENT_LIST_DIR}/../../hal/STM32H7xx_HAL_Driver")
 
-set(_h723_hal "${CMAKE_CURRENT_LIST_DIR}/../../hal/STM32H7xx_HAL_Driver")
-set(_h723_hal_sources
-  "${CMAKE_CURRENT_LIST_DIR}/stm32h7_clock.c"
-  "${CMAKE_CURRENT_LIST_DIR}/stm32h723_clock.c"
-  "${_cmsis}/Device/ST/STM32H7xx/Source/Templates/system_stm32h7xx.c"
-  "${_h723_hal}/Src/stm32h7xx_hal_rcc.c")
+set(_stm32h7_own_sources
+  "${CMAKE_CURRENT_LIST_DIR}/stm32h7_start.c"
+  "${CMAKE_CURRENT_LIST_DIR}/stm32h7_cache.c"
+  "${CMAKE_CURRENT_LIST_DIR}/stm32_allocateheap.c")
 
-if(CONFIG_TYPED_DRIVER_FRAMEWORK AND NUTTX_SELECTED_MANUAL_CONFIG AND
-   CONFIG_STM32_HAVE_USART1)
-  list(APPEND _h723_hal_sources
-    "${CMAKE_CURRENT_LIST_DIR}/stm32h7_uart_early.c"
-    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_uart_typed.c"
-    "${_h723_hal}/Src/stm32h7xx_hal_uart.c"
-    "${_h723_hal}/Src/stm32h7xx_hal_dma.c"
-    "${_h723_hal}/Src/stm32h7xx_hal_gpio.c"
-    "${_h723_hal}/Src/stm32h7xx_hal_cortex.c"
-    "${_h723_hal}/Src/stm32h7xx_hal_rcc_ex.c")
-else()
-  target_sources(arch PRIVATE stm32_console_stub.c)
+set(_stm32h7_vendor_sources
+  "${_stm32h7_cmsis}/Device/ST/STM32H7xx/Source/Templates/system_stm32h7xx.c"
+  "${_stm32h7_hal}/Src/stm32h7xx_hal.c"
+  "${_stm32h7_hal}/Src/stm32h7xx_hal_cortex.c"
+  "${_stm32h7_hal}/Src/stm32h7xx_hal_pwr.c"
+  "${_stm32h7_hal}/Src/stm32h7xx_hal_pwr_ex.c"
+  "${_stm32h7_hal}/Src/stm32h7xx_hal_flash.c"
+  "${_stm32h7_hal}/Src/stm32h7xx_hal_flash_ex.c"
+  "${_stm32h7_hal}/Src/stm32h7xx_hal_rcc.c"
+  "${_stm32h7_hal}/Src/stm32h7xx_hal_rcc_ex.c"
+  "${_stm32h7_hal}/Src/stm32h7xx_hal_gpio.c")
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_rcc_provider.c"
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_gpio_provider.c"
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_irq_provider.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_dma.c"
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_dma_ex.c")
 endif()
-target_sources(arch PRIVATE ${_h723_hal_sources})
-target_include_directories(arch PRIVATE
-  "${CMAKE_CURRENT_LIST_DIR}/typed"
-  "${_h723_hal}/Inc"
-  "${_cmsis}/Core/Include"
-  "${_cmsis}/Device/ST/STM32H7xx/Include")
-set_source_files_properties(${_h723_hal_sources} TARGET_DIRECTORY arch PROPERTIES
-  COMPILE_DEFINITIONS "STM32H723xx;USE_HAL_DRIVER"
-  COMPILE_OPTIONS "-ffunction-sections;-fdata-sections")
 
-# The NuttX arch target is the single compile owner for selected SoC units.
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_OS_DMA)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_memory.c"
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_dma_provider.c")
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_OS_UART)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/stm32h7_uart_early.c"
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_uart.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_uart.c"
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_uart_ex.c")
+else()
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/stm32_console_stub.c")
+endif()
+
+set(_stm32h7_sources ${_stm32h7_own_sources} ${_stm32h7_vendor_sources})
+
+target_sources(arch PRIVATE
+  "${NUTTX_DIR}/arch/arm/src/armv7-m/arm_nvic.c"
+  ${_stm32h7_sources})
+
+set(_stm32h7_hal_includes
+  "${CMAKE_CURRENT_LIST_DIR}"
+  "${CMAKE_CURRENT_LIST_DIR}/../include"
+  "${_stm32h7_hal}/Inc"
+  "${_stm32h7_cmsis}/Core/Include"
+  "${_stm32h7_cmsis}/Device/ST/STM32H7xx/Include")
+
+target_include_directories(arch PRIVATE ${_stm32h7_hal_includes})
+target_compile_definitions(arch PRIVATE USE_HAL_DRIVER)
+if(NUTTX_HARDWARE_CMSIS_PART_DEFINE)
+  target_compile_definitions(arch PRIVATE
+    "${NUTTX_HARDWARE_CMSIS_PART_DEFINE}")
+endif()
+
+set_source_files_properties(${_stm32h7_own_sources} TARGET_DIRECTORY arch PROPERTIES
+  COMPILE_OPTIONS
+  "-ffunction-sections;-fdata-sections;-include;${CMAKE_CURRENT_LIST_DIR}/stm32h7_cmsis.h;-Wall;-Wextra;-Werror")
+set_source_files_properties(${_stm32h7_vendor_sources} TARGET_DIRECTORY arch PROPERTIES
+  COMPILE_OPTIONS
+  "-ffunction-sections;-fdata-sections;-include;${CMAKE_CURRENT_LIST_DIR}/stm32h7_cmsis.h;-Wall;-Werror")
+
+# Discover sub-series variant directory (chip/stm32h7<line>/)
+file(GLOB _stm32h7_variants LIST_DIRECTORIES true
+  "${CMAKE_CURRENT_LIST_DIR}/stm32h7*")
+foreach(_variant_dir IN LISTS _stm32h7_variants)
+  if(IS_DIRECTORY "${_variant_dir}" AND EXISTS "${_variant_dir}/CMakeLists.txt")
+    include("${_variant_dir}/CMakeLists.txt")
+  endif()
+endforeach()
+
 add_library(Stm32H7::Native ALIAS arch)

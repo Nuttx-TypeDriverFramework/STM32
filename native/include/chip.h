@@ -1,7 +1,11 @@
-/* Encoded Cortex-M7 NVIC priorities for the selected STM32H723. */
-#pragma once
+#ifndef __MODULES_ST_STM32H7_INCLUDE_CHIP_H
+#define __MODULES_ST_STM32H7_INCLUDE_CHIP_H
+
+/* Encoded 4-bit Cortex-M7 NVIC priority step and bounds for STM32H7 */
 
 #define NVIC_SYSH_PRIORITY_STEP     0x10
 #define NVIC_SYSH_PRIORITY_MAX      0x00
 #define NVIC_SYSH_PRIORITY_DEFAULT  0x80
 #define NVIC_SYSH_PRIORITY_MIN      0xf0
+
+#endif /* __MODULES_ST_STM32H7_INCLUDE_CHIP_H */

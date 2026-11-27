@@ -9,12 +9,6 @@
   "depends": [],
   "hostProject": "host/Stm32H7Host.csproj",
   "deviceTreeRoot": "devicetree",
-  "boardHeader": "stm32h7_config.h",
-  "deviceTreeOutputs": [
-    "generated/typed/product_profile.h",
-    "generated/typed/stm32h7_config.h",
-    "generated/typed/platform_description.c"
-  ],
   "socSourceRoot": "native/chip",
   "socIncludeRoot": "native/include",
   "archId": "arm",

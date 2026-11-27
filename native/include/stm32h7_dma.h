@@ -1,25 +1,66 @@
 #ifndef __MODULES_ST_STM32H7_INCLUDE_STM32H7_DMA_H
 #define __MODULES_ST_STM32H7_INCLUDE_STM32H7_DMA_H
 
+#include <arch/chip/stm32h7_variant.h>
+#include <nuttx/typed/provider.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <nuttx/typed/types.h>
 
-typedef struct stm32h7_dma_channel stm32h7_dma_channel;
-typedef void (*stm32h7_dma_event_cb)(void *arg, bool transfer_error);
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-/* Start a DMA stream transfer on a session-reserved `stm32h7_dma_channel` */
+#ifdef USE_HAL_DRIVER
 
-os_result stm32h7_dma_start(stm32h7_dma_channel *ch,
-                            uintptr_t periph_addr,
-                            uintptr_t mem_addr,
-                            uint32_t length,
-                            stm32h7_dma_event_cb on_event,
-                            void *cb_arg);
+typedef struct stm32h7_dma_route_hw_config
+{
+  DMA_TypeDef *controller;
+  DMA_Stream_TypeDef *stream;
+  uint32_t stream_number;
+  uint32_t master_id;
+  uint32_t request;
+  uint32_t priority;
+  IRQn_Type irqn;
+  uint8_t irq_priority;
+} stm32h7_dma_route_hw_config;
 
-void stm32h7_dma_abort_async(stm32h7_dma_channel *ch);
-bool stm32h7_dma_is_settled(stm32h7_dma_channel *ch);
-uint32_t stm32h7_dma_remaining(const stm32h7_dma_channel *ch);
-void stm32h7_dma_mark_inactive(stm32h7_dma_channel *ch);
+OS_DMA_PROVIDER_DECLARE(stm32h7_dma, struct stm32h7_dma_route_hw_config);
+
+typedef enum stm32h7_dma_ev_flags
+{
+  STM32H7_DMA_EV_HT    = 1u << 0,
+  STM32H7_DMA_EV_TC    = 1u << 1,
+  STM32H7_DMA_EV_ERROR = 1u << 2
+} stm32h7_dma_ev_flags;
+
+typedef struct stm32h7_dma_listener
+{
+  void (*on_dma_event)(struct stm32h7_dma_listener *self, uint32_t events);
+} stm32h7_dma_listener;
+
+os_result stm32h7_dma_start_circular_rx(const os_dma_token *token,
+                                        uintptr_t periph_addr,
+                                        uintptr_t mem_bus_addr,
+                                        uint32_t length,
+                                        stm32h7_dma_listener *listener);
+
+os_result stm32h7_dma_start_oneshot(const os_dma_token *token,
+                                    bool mem_to_periph,
+                                    bool mem_inc,
+                                    uintptr_t periph_addr,
+                                    uintptr_t mem_bus_addr,
+                                    uint32_t length,
+                                    stm32h7_dma_listener *listener);
+
+uint32_t stm32h7_dma_stop_sync(const os_dma_token *token,
+                               uint32_t total_length);
+
+uint32_t stm32h7_dma_get_ndtr(const os_dma_token *token);
+
+#endif /* USE_HAL_DRIVER */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* __MODULES_ST_STM32H7_INCLUDE_STM32H7_DMA_H */

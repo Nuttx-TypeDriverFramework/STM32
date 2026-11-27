@@ -24,7 +24,7 @@ static void Unavailable(Func<object> lookup, string part, string name)
 }
 Check(z.PA9.PhysicalPosition == 101 && v.PA9.PhysicalPosition == 68);
 Check(!z.Errata.Contains("axi-sram-corruption") && !v.Errata.Contains("axi-sram-corruption"));
-try { Stm32H7ConfigEmitter.ValidateClockErrata(new Dictionary<string, string>(), 0, 0, 0, 0, true, false, 0, "STM32H723"); throw new Exception("H723 accepted AXI workaround"); }
+try { PartSelection.ValidateAxiSramWorkaround(z, requested: true); throw new Exception("H723 accepted AXI workaround"); }
 catch (InvalidDataException e) when (e.Message.Contains("does not apply to STM32H723")) { }
 Check(z.PA9.Signals.Contains("USART1_TX") && z.PG11.Part == z);
 Check(z.USART1.Part == z && v.USART1.Part == v && z.USART1 != v.USART1);
@@ -53,7 +53,7 @@ foreach (var property in typeof(PartSelection).GetProperties().Where(p => p.Prop
     bool apb2;
     try { apb2 = plan.UartKernelHz(uart, UartClockSource.Pclk2) == 137_500_000; }
     catch (InvalidDataException) { Check(plan.UartKernelHz(uart, UartClockSource.Pclk1) == 68_750_000); apb2 = false; }
-    Console.WriteLine($"UART {Stm32H7SerialProjection.ParseInstanceNumber(uart.Name)} {uart.Name} 0x{uart.RegisterBase:x8} {uart.InterruptNumber} " +
+    Console.WriteLine($"UART {uart.InstanceNumber} {uart.Name} 0x{uart.RegisterBase:x8} {uart.InterruptNumber} " +
         $"{uart.RxDmaRequestNumber} {uart.TxDmaRequestNumber} {(apb2 ? "true" : "false")}");
 }
 foreach (var dma in new[] { z.DMA1, z.DMA2 })
@@ -99,12 +99,14 @@ class SelectedParts(unittest.TestCase):
 <ItemGroup><ProjectReference Include="../h7/host/Stm32H7Host.csproj" /></ItemGroup></Project>""")
             program = app / "Program.cs"
 
-            runtime_project = HOST.parents[5] / "nuttx/tools/CSConfig/Runtime/CSConfig.Runtime.csproj"
+            hardware_project = HOST.parents[5] / "nuttx/tools/CSConfig/Hardware/CSConfig.Hardware.csproj"
+            nuttx_project = HOST.parents[5] / "nuttx/tools/CSConfig/Hosts/NuttX/CSConfig.NuttX.csproj"
             artifacts = root / "artifacts"
             def run(expect_error=None):
                 cmd = ["dotnet", "run", "--project", str(project),
                        "--artifacts-path", str(artifacts),
-                       f"-p:CSConfigRuntimeProject={runtime_project}"]
+                       f"-p:CSConfigHardwareProject={hardware_project}",
+                       f"-p:CSConfigNuttXProject={nuttx_project}"]
                 result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 output = result.stdout.decode(errors="replace").replace("\r\n", "\n")
                 if expect_error:

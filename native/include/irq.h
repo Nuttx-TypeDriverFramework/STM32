@@ -2,12 +2,15 @@
 #define __MODULES_ST_STM32H7_INCLUDE_IRQ_H
 
 #include <arch/armv7-m/irq_number.h>
-#include <generated/typed/stm32h7_config.h>
 
-#ifndef DT_STM32H7_EXT_IRQ_COUNT
-#  define DT_STM32H7_EXT_IRQ_COUNT 164
+#ifndef STM32H7_EXT_IRQ_COUNT
+#  define STM32H7_EXT_IRQ_COUNT 164
 #endif
 
-#define NR_IRQS ARMV7M_IRQ_NUMBER(DT_STM32H7_EXT_IRQ_COUNT)
+#ifndef ARMV7M_IRQ_EXTINT
+#  define ARMV7M_IRQ_EXTINT NVIC_IRQ_FIRST
+#endif
+
+#define NR_IRQS ARMV7M_IRQ_NUMBER(STM32H7_EXT_IRQ_COUNT)
 
 #endif /* __MODULES_ST_STM32H7_INCLUDE_IRQ_H */

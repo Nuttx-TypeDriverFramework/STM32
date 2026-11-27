@@ -1,0 +1,30 @@
+#ifndef __MODULES_ST_STM32H7_INCLUDE_STM32H7_IRQ_H
+#define __MODULES_ST_STM32H7_INCLUDE_STM32H7_IRQ_H
+
+#include <arch/chip/stm32h7_variant.h>
+#include <nuttx/typed/provider.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifdef USE_HAL_DRIVER
+
+struct stm32h7_irq_config
+{
+  IRQn_Type irqn;
+  uint8_t priority;
+};
+
+OS_IRQ_PROVIDER_DECLARE(stm32h7_irq, struct stm32h7_irq_config);
+
+void stm32h7_irq_detach(IRQn_Type irqn);
+
+#endif /* USE_HAL_DRIVER */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* __MODULES_ST_STM32H7_INCLUDE_STM32H7_IRQ_H */

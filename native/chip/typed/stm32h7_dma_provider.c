@@ -1,36 +1,36 @@
-/* Chip-wide shared STM32H7 HAL-First DMA1/DMA2 + DMAMUX1 provider */
+/* Chip-wide shared STM32H7 HAL/LL DMA1/DMA2 + DMAMUX1 provider */
 #include <nuttx/config.h>
 #include <nuttx/arch.h>
 #include <nuttx/irq.h>
 #include <nuttx/spinlock.h>
+#include <nuttx/typed/types.h>
 #include <nuttx/typed/dma.h>
-#include <nuttx/typed/init.h>
-#include <arch/chip/irq.h>
+#include <nuttx/typed/provider.h>
 #include <arch/chip/stm32h7_dma.h>
+#include <arch/chip/stm32h7_irq.h>
 #include <arch/chip/stm32h7_variant.h>
 
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include "stm32h7_cmsis.h"
+#include "stm32h7xx_ll_bus.h"
 #include "stm32h7xx_ll_dma.h"
 
 #define DMA_RESULT(c)       ((os_result){ (c), OS_DOMAIN_PLATFORM, 0u, 0u })
 #define STM32H7_DMA_STREAMS 16u
 
-struct stm32h7_dma_channel
+typedef struct stm32h7_dma_channel
 {
   const stm32h7_dma_route_hw_config *hw;
   DMA_HandleTypeDef                  hal;
-  stm32h7_dma_event_cb               on_event;
-  void                              *cb_arg;
-  uint32_t                           channel_id;
+  os_irq_listener                    irq_listener;
+  stm32h7_dma_listener              *listener;
+  uint32_t                           configured_len;
+  bool                               circular;
   bool                               reserved;
-  bool                               releasing;
   bool                               active;
-  bool                               event_pending;
-  bool                               event_error;
-};
+} stm32h7_dma_channel;
 
 struct stm32h7_dma_provider_state
 {
@@ -38,117 +38,167 @@ struct stm32h7_dma_provider_state
   stm32h7_dma_channel channels[STM32H7_DMA_STREAMS];
 };
 
-static struct stm32h7_dma_provider_state g_dma_state;
-
-static bool stream_hw_enabled(const stm32h7_dma_route_hw_config *hw)
+static struct stm32h7_dma_provider_state g_dma_state =
 {
-  /* LL used for stream EN-bit check because HAL_DMA has no non-mutating IsEnabled API */
-  return LL_DMA_IsEnabledStream(hw->controller, hw->ll_stream) != 0u;
-}
+  .lock = SP_UNLOCKED
+};
 
-static void hal_dma_cplt_cb(DMA_HandleTypeDef *hdma)
+static uint32_t controller_ahb1_periph(const DMA_TypeDef *ctrl)
 {
-  stm32h7_dma_channel *ch = hdma->Parent;
-  if (ch != NULL)
+  if (ctrl == DMA1)
     {
-      ch->event_pending = true;
-      ch->event_error = false;
+      return LL_AHB1_GRP1_PERIPH_DMA1;
     }
+  if (ctrl == DMA2)
+    {
+      return LL_AHB1_GRP1_PERIPH_DMA2;
+    }
+  return 0u;
 }
 
-static void hal_dma_error_cb(DMA_HandleTypeDef *hdma)
+static bool controller_has_reserved_locked(const DMA_TypeDef *ctrl)
 {
-  stm32h7_dma_channel *ch = hdma->Parent;
-  if (ch != NULL)
+  uint32_t i;
+  for (i = 0u; i < STM32H7_DMA_STREAMS; i++)
     {
-      /* For DME/FE without TE, ST HAL leaves ITs enabled and CR.EN=1; mask
-       * stream ITs and trigger async abort so DMEIF cannot storm or stick BUSY.
-       */
-      __HAL_DMA_DISABLE_IT(hdma, DMA_IT_DME | DMA_IT_TE | DMA_IT_TC);
-      __HAL_DMA_DISABLE_IT(hdma, DMA_IT_FE);
-      if (HAL_DMA_GetState(hdma) == HAL_DMA_STATE_BUSY ||
-          stream_hw_enabled(ch->hw))
+      if (g_dma_state.channels[i].reserved &&
+          g_dma_state.channels[i].hw != NULL &&
+          g_dma_state.channels[i].hw->controller == ctrl)
         {
-          hdma->State = HAL_DMA_STATE_BUSY;
-          (void)HAL_DMA_Abort_IT(hdma);
+          return true;
         }
-
-      ch->event_pending = true;
-      ch->event_error = true;
     }
+  return false;
 }
 
-static void hal_dma_abort_cb(DMA_HandleTypeDef *hdma)
+static void clear_all_stream_flags(DMA_HandleTypeDef *hdma)
 {
-  stm32h7_dma_channel *ch = hdma->Parent;
-  if (ch != NULL)
-    {
-      /* Async abort completion only marks channel inactive; never synthesize a
-       * normal XferCplt event to upper-layer RX/TX callbacks.
-       */
-      ch->active = false;
-    }
+  __HAL_DMA_CLEAR_FLAG(hdma,
+                       __HAL_DMA_GET_TC_FLAG_INDEX(hdma) |
+                       __HAL_DMA_GET_HT_FLAG_INDEX(hdma) |
+                       __HAL_DMA_GET_TE_FLAG_INDEX(hdma) |
+                       __HAL_DMA_GET_DME_FLAG_INDEX(hdma) |
+                       __HAL_DMA_GET_FE_FLAG_INDEX(hdma));
 }
 
-static int stm32h7_dma_stream_isr(int irq, void *context, void *arg)
+static void disable_all_stream_irqs(DMA_HandleTypeDef *hdma)
 {
-  stm32h7_dma_channel *ch = arg;
-  stm32h7_dma_event_cb cb = NULL;
-  void *cb_arg = NULL;
-  bool err = false;
+  __HAL_DMA_DISABLE_IT(hdma, DMA_IT_TC | DMA_IT_HT | DMA_IT_TE | DMA_IT_DME);
+  __HAL_DMA_DISABLE_IT(hdma, DMA_IT_FE);
+}
+
+static void on_dma_stream_irq(os_irq_listener *irq_self)
+{
+  stm32h7_dma_channel *ch =
+      OS_CONTAINER_OF(irq_self, stm32h7_dma_channel, irq_listener);
+  DMA_HandleTypeDef *hdma = &ch->hal;
+  stm32h7_dma_listener *listener = NULL;
+  uint32_t events = 0u;
+  uint32_t ht_flag;
+  uint32_t tc_flag;
+  uint32_t err_flags;
   irqstate_t flags;
 
-  (void)irq;
-  (void)context;
-  if (ch == NULL)
+  flags = spin_lock_irqsave(&g_dma_state.lock);
+  if (!ch->reserved || ch->hw == NULL || hdma->Instance == NULL)
     {
-      return 0;
+      spin_unlock_irqrestore(&g_dma_state.lock, flags);
+      return;
     }
 
-  flags = spin_lock_irqsave(&g_dma_state.lock);
-  ch->event_pending = false;
-  ch->event_error = false;
-  HAL_DMA_IRQHandler(&ch->hal);
-  if (ch->event_pending && ch->active)
+  ht_flag = __HAL_DMA_GET_HT_FLAG_INDEX(hdma);
+  tc_flag = __HAL_DMA_GET_TC_FLAG_INDEX(hdma);
+  err_flags = __HAL_DMA_GET_TE_FLAG_INDEX(hdma) |
+              __HAL_DMA_GET_DME_FLAG_INDEX(hdma);
+
+  if (__HAL_DMA_GET_FLAG(hdma, ht_flag) != 0u)
     {
-      err = ch->event_error ||
-            HAL_DMA_GetError(&ch->hal) != HAL_DMA_ERROR_NONE;
-      cb = ch->on_event;
-      cb_arg = ch->cb_arg;
+      __HAL_DMA_CLEAR_FLAG(hdma, ht_flag);
+      if (ch->circular)
+        {
+          events |= STM32H7_DMA_EV_HT;
+        }
+    }
+
+  if (__HAL_DMA_GET_FLAG(hdma, tc_flag) != 0u)
+    {
+      __HAL_DMA_CLEAR_FLAG(hdma, tc_flag);
+      events |= STM32H7_DMA_EV_TC;
+      if (!ch->circular)
+        {
+          disable_all_stream_irqs(hdma);
+          ch->active = false;
+        }
+    }
+
+  if (__HAL_DMA_GET_FLAG(hdma, err_flags) != 0u)
+    {
+      __HAL_DMA_CLEAR_FLAG(hdma, err_flags);
+      events |= STM32H7_DMA_EV_ERROR;
+      if (!ch->circular)
+        {
+          disable_all_stream_irqs(hdma);
+          LL_DMA_DisableStream(ch->hw->controller, ch->hw->stream_number);
+          ch->active = false;
+        }
+    }
+
+  if (__HAL_DMA_GET_FLAG(hdma, __HAL_DMA_GET_FE_FLAG_INDEX(hdma)) != 0u)
+    {
+      __HAL_DMA_CLEAR_FLAG(hdma, __HAL_DMA_GET_FE_FLAG_INDEX(hdma));
+    }
+
+  if (events != 0u)
+    {
+      listener = ch->listener;
     }
 
   spin_unlock_irqrestore(&g_dma_state.lock, flags);
 
-  if (cb != NULL)
+  if (listener != NULL && listener->on_dma_event != NULL)
     {
-      cb(cb_arg, err);
+      listener->on_dma_event(listener, events);
     }
-
-  return 0;
 }
 
-static os_result dma_reserve(void *context,
-                             const struct os_dma_link_desc *link,
-                             void **out_token)
+static stm32h7_dma_channel *resolve_token_channel(const os_dma_token *token)
 {
-  const stm32h7_dma_route_hw_config *hw;
-  stm32h7_dma_channel *free_slot = NULL;
+  if (token == NULL ||
+      token->provider != &stm32h7_dma.base ||
+      token->slot >= STM32H7_DMA_STREAMS)
+    {
+      return NULL;
+    }
+
+  return &g_dma_state.channels[token->slot];
+}
+
+static os_result dma_reserve(const stm32h7_dma_route_hw_config *hw,
+                             os_dma_token *out_token)
+{
+  struct stm32h7_irq_config irq_cfg;
+  stm32h7_dma_channel *slot = NULL;
+  uint32_t slot_idx = 0u;
+  uint32_t ahb1_periph;
+  os_result rc;
   irqstate_t flags;
   uint32_t i;
 
   if (out_token != NULL)
     {
-      *out_token = NULL;
+      out_token->provider = NULL;
+      out_token->slot = 0u;
     }
 
-  if (context != &g_dma_state || link == NULL || out_token == NULL ||
-      link->channel_id >= STM32H7_DMA_STREAMS || link->hw_config == NULL)
+  if (hw == NULL || out_token == NULL ||
+      hw->controller == NULL || hw->stream == NULL ||
+      hw->stream_number >= 8u)
     {
       return DMA_RESULT(OS_INVALID_ARGUMENT);
     }
 
-  hw = link->hw_config;
-  if (hw->controller == NULL || hw->stream == NULL || hw->ahb1_periph == 0u)
+  ahb1_periph = controller_ahb1_periph(hw->controller);
+  if (ahb1_periph == 0u)
     {
       return DMA_RESULT(OS_CONFIG_CONFLICT);
     }
@@ -158,7 +208,7 @@ static os_result dma_reserve(void *context,
       return DMA_RESULT(OS_INVALID_ARGUMENT);
     }
 
-  (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB1_GRP1, hw->ahb1_periph,
+  (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB1_GRP1, ahb1_periph,
                                      true, false);
 
   flags = spin_lock_irqsave(&g_dma_state.lock);
@@ -167,270 +217,327 @@ static os_result dma_reserve(void *context,
       stm32h7_dma_channel *ch = &g_dma_state.channels[i];
       if (ch->reserved)
         {
-          if (ch->hw->stream == hw->stream ||
-              ch->channel_id == link->channel_id)
+          if (ch->hw != NULL && ch->hw->stream == hw->stream)
             {
+              if (!controller_has_reserved_locked(hw->controller))
+                {
+                  (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB1_GRP1,
+                                                     ahb1_periph, false, false);
+                }
               spin_unlock_irqrestore(&g_dma_state.lock, flags);
               return DMA_RESULT(OS_BUSY);
             }
         }
-      else if (free_slot == NULL)
+      else if (slot == NULL)
         {
-          free_slot = ch;
+          slot = ch;
+          slot_idx = i;
         }
     }
 
-  if (free_slot == NULL)
+  if (slot == NULL)
     {
+      if (!controller_has_reserved_locked(hw->controller))
+        {
+          (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB1_GRP1,
+                                             ahb1_periph, false, false);
+        }
       spin_unlock_irqrestore(&g_dma_state.lock, flags);
       return DMA_RESULT(OS_NO_MEMORY);
     }
 
-  if (stream_hw_enabled(hw))
+  if (LL_DMA_IsEnabledStream(hw->controller, hw->stream_number) != 0u)
     {
+      if (!controller_has_reserved_locked(hw->controller))
+        {
+          (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB1_GRP1,
+                                             ahb1_periph, false, false);
+        }
       spin_unlock_irqrestore(&g_dma_state.lock, flags);
       return DMA_RESULT(OS_BUSY);
     }
 
-  memset(free_slot, 0, sizeof(*free_slot));
-  free_slot->hw = hw;
-  free_slot->hal.Instance = hw->stream;
-  free_slot->hal.Init = hw->init;
-  free_slot->channel_id = link->channel_id;
-  free_slot->reserved = true;
+  memset(slot, 0, sizeof(*slot));
+  slot->hw = hw;
+  slot->irq_listener.on_irq = on_dma_stream_irq;
+  slot->hal.Instance = hw->stream;
+  slot->hal.Init.Request = hw->request;
+  slot->hal.Init.Direction = DMA_PERIPH_TO_MEMORY;
+  slot->hal.Init.PeriphInc = DMA_PINC_DISABLE;
+  slot->hal.Init.MemInc = DMA_MINC_ENABLE;
+  slot->hal.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+  slot->hal.Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+  slot->hal.Init.Mode = DMA_NORMAL;
+  slot->hal.Init.Priority = hw->priority;
+  slot->hal.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+  slot->reserved = true;
   spin_unlock_irqrestore(&g_dma_state.lock, flags);
 
-  if (HAL_DMA_Init(&free_slot->hal) != HAL_OK)
+  if (HAL_DMA_Init(&slot->hal) != HAL_OK)
     {
       flags = spin_lock_irqsave(&g_dma_state.lock);
-      memset(free_slot, 0, sizeof(*free_slot));
+      memset(slot, 0, sizeof(*slot));
+      if (!controller_has_reserved_locked(hw->controller))
+        {
+          (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB1_GRP1,
+                                             ahb1_periph, false, false);
+        }
       spin_unlock_irqrestore(&g_dma_state.lock, flags);
       return DMA_RESULT(OS_IO_ERROR);
     }
 
-  free_slot->hal.Parent = free_slot;
-  free_slot->hal.XferCpltCallback = hal_dma_cplt_cb;
-  free_slot->hal.XferErrorCallback = hal_dma_error_cb;
-  free_slot->hal.XferAbortCallback = hal_dma_abort_cb;
+  disable_all_stream_irqs(&slot->hal);
+  clear_all_stream_flags(&slot->hal);
 
-  HAL_NVIC_SetPriority(hw->irqn, hw->irq_priority, 0u);
-  if (irq_attach(ARMV7M_IRQ_NUMBER((uint32_t)hw->irqn), stm32h7_dma_stream_isr,
-                 free_slot) < 0)
+  /* §6.2: Attach and enable DMA stream interrupt through IRQ Provider */
+  irq_cfg.irqn = hw->irqn;
+  irq_cfg.priority = hw->irq_priority;
+  rc = stm32h7_irq.attach(&stm32h7_irq, (const uint8_t *)&irq_cfg,
+                          &slot->irq_listener);
+  if (rc.code != OS_OK)
     {
-      (void)HAL_DMA_DeInit(&free_slot->hal);
+      (void)HAL_DMA_DeInit(&slot->hal);
       flags = spin_lock_irqsave(&g_dma_state.lock);
-      memset(free_slot, 0, sizeof(*free_slot));
+      memset(slot, 0, sizeof(*slot));
+      if (!controller_has_reserved_locked(hw->controller))
+        {
+          (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB1_GRP1,
+                                             ahb1_periph, false, false);
+        }
       spin_unlock_irqrestore(&g_dma_state.lock, flags);
-      return DMA_RESULT(OS_IO_ERROR);
+      return rc;
     }
 
-  HAL_NVIC_EnableIRQ(hw->irqn);
-  *out_token = free_slot;
-  return DMA_RESULT(OS_OK);
+  rc = stm32h7_irq.enable(&stm32h7_irq, (const uint8_t *)&irq_cfg);
+  if (rc.code != OS_OK)
+    {
+      stm32h7_irq_detach(hw->irqn);
+      (void)HAL_DMA_DeInit(&slot->hal);
+      flags = spin_lock_irqsave(&g_dma_state.lock);
+      memset(slot, 0, sizeof(*slot));
+      if (!controller_has_reserved_locked(hw->controller))
+        {
+          (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB1_GRP1,
+                                             ahb1_periph, false, false);
+        }
+      spin_unlock_irqrestore(&g_dma_state.lock, flags);
+      return rc;
+    }
+
+  out_token->provider = &stm32h7_dma.base;
+  out_token->slot = slot_idx;
+  return OS_RESULT_OK;
 }
 
-static os_result dma_observe_idle(void *context, void *token, bool *out_idle)
+static os_result dma_release(const os_dma_token *token)
 {
-  stm32h7_dma_channel *ch = token;
+  stm32h7_dma_channel *ch = resolve_token_channel(token);
+  const stm32h7_dma_route_hw_config *hw;
+  uint32_t ahb1_periph;
+  bool gate_off = false;
   irqstate_t flags;
 
-  if (context != &g_dma_state || ch == NULL || out_idle == NULL ||
-      ch < &g_dma_state.channels[0] ||
-      ch >= &g_dma_state.channels[STM32H7_DMA_STREAMS])
+  if (ch == NULL)
     {
       return DMA_RESULT(OS_INVALID_ARGUMENT);
     }
 
+  (void)stm32h7_dma_stop_sync(token, 0u);
+
   flags = spin_lock_irqsave(&g_dma_state.lock);
-  if (!ch->reserved || ch->releasing || ch->hw == NULL)
+  if (!ch->reserved || ch->hw == NULL)
     {
       spin_unlock_irqrestore(&g_dma_state.lock, flags);
       return DMA_RESULT(OS_INVALID_CONTEXT);
     }
 
-  *out_idle = !ch->active && !stream_hw_enabled(ch->hw);
-  spin_unlock_irqrestore(&g_dma_state.lock, flags);
-  return DMA_RESULT(OS_OK);
-}
-
-static os_result dma_release(void *context, void *token)
-{
-  stm32h7_dma_channel *ch = token;
-  const stm32h7_dma_route_hw_config *hw;
-  irqstate_t flags;
-
-  if (context != &g_dma_state || ch == NULL ||
-      ch < &g_dma_state.channels[0] ||
-      ch >= &g_dma_state.channels[STM32H7_DMA_STREAMS])
-    {
-      return DMA_RESULT(OS_INVALID_ARGUMENT);
-    }
-
-  flags = spin_lock_irqsave(&g_dma_state.lock);
-  if (!ch->reserved || ch->releasing || ch->hw == NULL || ch->active ||
-      stream_hw_enabled(ch->hw))
-    {
-      spin_unlock_irqrestore(&g_dma_state.lock, flags);
-      return DMA_RESULT(OS_BUSY);
-    }
-
   hw = ch->hw;
-  ch->releasing = true;
   spin_unlock_irqrestore(&g_dma_state.lock, flags);
 
-  HAL_NVIC_DisableIRQ(hw->irqn);
-  (void)irq_detach(ARMV7M_IRQ_NUMBER((uint32_t)hw->irqn));
+  stm32h7_irq_detach(hw->irqn);
   if (ch->hal.Instance != NULL)
     {
       (void)HAL_DMA_DeInit(&ch->hal);
     }
 
+  ahb1_periph = controller_ahb1_periph(hw->controller);
   flags = spin_lock_irqsave(&g_dma_state.lock);
   memset(ch, 0, sizeof(*ch));
+  /* H8: Gate off DMA controller clock when last channel on it is released */
+  if (ahb1_periph != 0u && !controller_has_reserved_locked(hw->controller))
+    {
+      gate_off = true;
+    }
   spin_unlock_irqrestore(&g_dma_state.lock, flags);
-  return DMA_RESULT(OS_OK);
+
+  if (gate_off)
+    {
+      (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB1_GRP1,
+                                         ahb1_periph, false, false);
+    }
+
+  return OS_RESULT_OK;
 }
 
-static const os_dma_provider_ops g_dma_ops =
+OS_DMA_PROVIDER(stm32h7_dma, struct stm32h7_dma_route_hw_config,
+                dma_reserve, dma_release);
+
+os_result stm32h7_dma_start_circular_rx(const os_dma_token *token,
+                                        uintptr_t periph_addr,
+                                        uintptr_t mem_bus_addr,
+                                        uint32_t length,
+                                        stm32h7_dma_listener *listener)
 {
-  .reserve = dma_reserve,
-  .observe_idle = dma_observe_idle,
-  .release = dma_release
-};
-
-static os_result stm32h7_dma_sys_init(const struct os_platform_boot_desc *boot)
-{
-  irqstate_t flags;
-
-  (void)boot;
-  flags = spin_lock_irqsave(&g_dma_state.lock);
-  memset(g_dma_state.channels, 0, sizeof(g_dma_state.channels));
-  spin_unlock_irqrestore(&g_dma_state.lock, flags);
-  return os_dma_provider_register(STM32H7_PROVIDER_DEV_DMA, &g_dma_ops,
-                                  &g_dma_state);
-}
-OS_SYS_INIT(stm32h7_dma_provider, stm32h7_dma_sys_init,
-            OS_INIT_LEVEL_SOC_INFRA, 20);
-
-/* H7-common bus driver DMA stream helpers */
-
-os_result stm32h7_dma_start(stm32h7_dma_channel *ch,
-                            uintptr_t periph_addr,
-                            uintptr_t mem_addr,
-                            uint32_t length,
-                            stm32h7_dma_event_cb on_event,
-                            void *cb_arg)
-{
+  stm32h7_dma_channel *ch = resolve_token_channel(token);
   const stm32h7_dma_route_hw_config *hw;
-  bool mem_to_periph;
-  uintptr_t src;
-  uintptr_t dst;
   irqstate_t flags;
 
-  if (ch == NULL || ch < &g_dma_state.channels[0] ||
-      ch >= &g_dma_state.channels[STM32H7_DMA_STREAMS] ||
-      length == 0u || length > UINT16_MAX)
+  if (ch == NULL || length == 0u || length > UINT16_MAX)
     {
       return DMA_RESULT(OS_INVALID_ARGUMENT);
     }
 
   flags = spin_lock_irqsave(&g_dma_state.lock);
   hw = ch->hw;
-  if (!ch->reserved || ch->releasing || hw == NULL ||
-      ch->active || stream_hw_enabled(hw))
+  if (!ch->reserved || hw == NULL || ch->active ||
+      LL_DMA_IsEnabledStream(hw->controller, hw->stream_number) != 0u)
     {
       spin_unlock_irqrestore(&g_dma_state.lock, flags);
       return DMA_RESULT(OS_BUSY);
     }
 
-  ch->on_event = on_event;
-  ch->cb_arg = cb_arg;
-  ch->hal.ErrorCode = HAL_DMA_ERROR_NONE;
-  mem_to_periph = hw->init.Direction == DMA_MEMORY_TO_PERIPH;
-  src = mem_to_periph ? mem_addr : periph_addr;
-  dst = mem_to_periph ? periph_addr : mem_addr;
-  if (HAL_DMA_Start_IT(&ch->hal, (uint32_t)src, (uint32_t)dst, length) !=
-      HAL_OK)
-    {
-      spin_unlock_irqrestore(&g_dma_state.lock, flags);
-      return DMA_RESULT(OS_IO_ERROR);
-    }
+  disable_all_stream_irqs(&ch->hal);
+  clear_all_stream_flags(&ch->hal);
+  LL_DMA_SetDataTransferDirection(hw->controller, hw->stream_number,
+                                  LL_DMA_DIRECTION_PERIPH_TO_MEMORY);
+  LL_DMA_SetMode(hw->controller, hw->stream_number, LL_DMA_MODE_CIRCULAR);
+  LL_DMA_SetMemoryIncMode(hw->controller, hw->stream_number,
+                          LL_DMA_MEMORY_INCREMENT);
+  LL_DMA_ConfigAddresses(hw->controller, hw->stream_number,
+                         (uint32_t)periph_addr, (uint32_t)mem_bus_addr,
+                         LL_DMA_DIRECTION_PERIPH_TO_MEMORY);
+  LL_DMA_SetDataLength(hw->controller, hw->stream_number, length);
 
+  ch->listener = listener;
+  ch->configured_len = length;
+  ch->circular = true;
   ch->active = true;
+
+  __HAL_DMA_ENABLE_IT(&ch->hal, DMA_IT_HT | DMA_IT_TC | DMA_IT_TE | DMA_IT_DME);
+  LL_DMA_EnableStream(hw->controller, hw->stream_number);
   spin_unlock_irqrestore(&g_dma_state.lock, flags);
-  return DMA_RESULT(OS_OK);
+  return OS_RESULT_OK;
 }
 
-void stm32h7_dma_abort_async(stm32h7_dma_channel *ch)
+os_result stm32h7_dma_start_oneshot(const os_dma_token *token,
+                                    bool mem_to_periph,
+                                    bool mem_inc,
+                                    uintptr_t periph_addr,
+                                    uintptr_t mem_bus_addr,
+                                    uint32_t length,
+                                    stm32h7_dma_listener *listener)
 {
+  stm32h7_dma_channel *ch = resolve_token_channel(token);
+  const stm32h7_dma_route_hw_config *hw;
+  uint32_t dir;
+  uint32_t src_addr;
+  uint32_t dst_addr;
+  irqstate_t flags;
+
+  if (ch == NULL || length == 0u || length > UINT16_MAX)
+    {
+      return DMA_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  flags = spin_lock_irqsave(&g_dma_state.lock);
+  hw = ch->hw;
+  if (!ch->reserved || hw == NULL || ch->active ||
+      LL_DMA_IsEnabledStream(hw->controller, hw->stream_number) != 0u)
+    {
+      spin_unlock_irqrestore(&g_dma_state.lock, flags);
+      return DMA_RESULT(OS_BUSY);
+    }
+
+  dir = mem_to_periph ? LL_DMA_DIRECTION_MEMORY_TO_PERIPH :
+                        LL_DMA_DIRECTION_PERIPH_TO_MEMORY;
+  src_addr = mem_to_periph ? (uint32_t)mem_bus_addr : (uint32_t)periph_addr;
+  dst_addr = mem_to_periph ? (uint32_t)periph_addr : (uint32_t)mem_bus_addr;
+
+  disable_all_stream_irqs(&ch->hal);
+  clear_all_stream_flags(&ch->hal);
+  LL_DMA_SetDataTransferDirection(hw->controller, hw->stream_number, dir);
+  LL_DMA_SetMode(hw->controller, hw->stream_number, LL_DMA_MODE_NORMAL);
+  LL_DMA_SetMemoryIncMode(hw->controller, hw->stream_number,
+                          mem_inc ? LL_DMA_MEMORY_INCREMENT :
+                                    LL_DMA_MEMORY_NOINCREMENT);
+  LL_DMA_ConfigAddresses(hw->controller, hw->stream_number,
+                         src_addr, dst_addr, dir);
+  LL_DMA_SetDataLength(hw->controller, hw->stream_number, length);
+
+  ch->listener = listener;
+  ch->configured_len = length;
+  ch->circular = false;
+  ch->active = true;
+
+  __HAL_DMA_ENABLE_IT(&ch->hal, DMA_IT_TC | DMA_IT_TE | DMA_IT_DME);
+  LL_DMA_EnableStream(hw->controller, hw->stream_number);
+  spin_unlock_irqrestore(&g_dma_state.lock, flags);
+  return OS_RESULT_OK;
+}
+
+uint32_t stm32h7_dma_stop_sync(const os_dma_token *token, uint32_t total_length)
+{
+  stm32h7_dma_channel *ch = resolve_token_channel(token);
+  const stm32h7_dma_route_hw_config *hw;
+  uint32_t budget = 100000u;
+  uint32_t rem;
   irqstate_t flags;
 
   if (ch == NULL)
     {
-      return;
+      return 0u;
     }
 
   flags = spin_lock_irqsave(&g_dma_state.lock);
-  if (ch->active && HAL_DMA_GetState(&ch->hal) == HAL_DMA_STATE_BUSY)
-    {
-      (void)HAL_DMA_Abort_IT(&ch->hal);
-    }
-
-  spin_unlock_irqrestore(&g_dma_state.lock, flags);
-}
-
-bool stm32h7_dma_is_settled(stm32h7_dma_channel *ch)
-{
-  HAL_DMA_StateTypeDef st;
-  irqstate_t flags;
-
-  if (ch == NULL || ch->hw == NULL)
-    {
-      return true;
-    }
-
-  flags = spin_lock_irqsave(&g_dma_state.lock);
-  if (stream_hw_enabled(ch->hw))
+  hw = ch->hw;
+  if (!ch->reserved || hw == NULL)
     {
       spin_unlock_irqrestore(&g_dma_state.lock, flags);
-      return false;
+      return 0u;
     }
 
-  st = HAL_DMA_GetState(&ch->hal);
-  if (ch->hal.Instance != NULL && st != HAL_DMA_STATE_READY)
-    {
-      /* ST HAL_DMA_Abort rejects State != HAL_DMA_STATE_BUSY (e.g. ABORT=0x05
-       * after HAL_DMA_Abort_IT when 0 bytes transferred and no TCIF fired, or
-       * ERROR). Hardware CR.EN is already 0 here, so forcing BUSY lets
-       * HAL_DMA_Abort clear ITs/IFCR/DMAMUX flags in 0 wait iterations and
-       * reset State cleanly back to HAL_DMA_STATE_READY.
-       */
-      ch->hal.State = HAL_DMA_STATE_BUSY;
-      (void)HAL_DMA_Abort(&ch->hal);
-    }
-
+  disable_all_stream_irqs(&ch->hal);
+  LL_DMA_DisableStream(hw->controller, hw->stream_number);
   spin_unlock_irqrestore(&g_dma_state.lock, flags);
-  return true;
-}
 
-uint32_t stm32h7_dma_remaining(const stm32h7_dma_channel *ch)
-{
-  if (ch == NULL || ch->hal.Instance == NULL)
+  while (LL_DMA_IsEnabledStream(hw->controller, hw->stream_number) != 0u &&
+         budget > 0u)
+    {
+      budget--;
+    }
+
+  flags = spin_lock_irqsave(&g_dma_state.lock);
+  rem = LL_DMA_GetDataLength(hw->controller, hw->stream_number);
+  clear_all_stream_flags(&ch->hal);
+  ch->active = false;
+  ch->listener = NULL;
+  spin_unlock_irqrestore(&g_dma_state.lock, flags);
+
+  if (total_length == 0u || rem > total_length)
     {
       return 0u;
     }
 
-  return __HAL_DMA_GET_COUNTER(&ch->hal);
+  return total_length - rem;
 }
 
-void stm32h7_dma_mark_inactive(stm32h7_dma_channel *ch)
+uint32_t stm32h7_dma_get_ndtr(const os_dma_token *token)
 {
-  irqstate_t flags;
-
-  if (ch != NULL)
+  stm32h7_dma_channel *ch = resolve_token_channel(token);
+  if (ch == NULL || !ch->reserved || ch->hw == NULL)
     {
-      flags = spin_lock_irqsave(&g_dma_state.lock);
-      ch->active = false;
-      spin_unlock_irqrestore(&g_dma_state.lock, flags);
+      return 0u;
     }
+
+  return LL_DMA_GetDataLength(ch->hw->controller, ch->hw->stream_number);
 }

@@ -88,7 +88,7 @@ public sealed partial class PartSelection
             throw new InvalidDataException($"OSCFG_REFERENCE: {Part} {Package}, board device tree chip.{name}: peripheral unavailable");
 }
 
-public sealed class ChipPin
+public sealed partial class ChipPin
 {
     internal ChipPin(PartSelection part, string name, int position, ReadOnlyCollection<string> signals)
         => (Part, Name, PhysicalPosition, Signals) = (part, name, position, signals);

@@ -1,18 +1,19 @@
-/* STM32H7 family reset entry, C runtime setup, HAL timebase, and SysTick */
+/* STM32H7 family reset entry, Stage-0 DTB check, MPU Non-Cacheable DMA domains, and SysTick */
 #include <nuttx/config.h>
 #include <nuttx/arch.h>
 #include <nuttx/cache.h>
 #include <nuttx/clock.h>
 #include <nuttx/init.h>
 #include <nuttx/irq.h>
+#include <nuttx/spinlock.h>
 #include <nuttx/timers/arch_timer.h>
+#include <nuttx/typed/platform.h>
 #include <arch/chip/irq.h>
 #include <arch/chip/stm32h7_uart_early.h>
 #include <arch/chip/stm32h7_variant.h>
-#include <generated/typed/stm32h7_config.h>
 
-#include <nuttx/spinlock.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "stm32h7_cmsis.h"
 #include "stm32h7xx_ll_bus.h"
@@ -26,6 +27,18 @@ extern const uint32_t _sidata[];
 extern const uint8_t _framfuncs[];
 extern uint8_t _sramfuncs[];
 extern uint8_t _eramfuncs[];
+#endif
+
+__attribute__((weak)) extern uint8_t _sdma_nc_d2[];
+__attribute__((weak)) extern uint8_t _edma_nc_d2[];
+__attribute__((weak)) extern uint8_t _sdma_nc_d3[];
+__attribute__((weak)) extern uint8_t _edma_nc_d3[];
+__attribute__((weak)) extern uint8_t _sdtcm_bss[];
+__attribute__((weak)) extern uint8_t _edtcm_bss[];
+__attribute__((weak)) extern const uint8_t __os_dtb_start[];
+__attribute__((weak)) extern const uint8_t __os_dtb_end[];
+#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
+extern const os_platform_boot_desc g_os_platform_boot_desc;
 #endif
 
 #ifdef CONFIG_ARCH_FPU
@@ -53,12 +66,6 @@ extern struct timer_lowerhalf_s *systick_initialize(bool coreclk,
                                                     unsigned int freq,
                                                     int minor);
 #endif
-#ifdef CONFIG_DEBUG_FEATURES
-extern void arm_lowputc(char ch);
-#  define boot_trace_putc(c) arm_lowputc(c)
-#else
-#  define boot_trace_putc(c) do { } while (0)
-#endif
 extern void irq_initialize(void);
 
 static spinlock_t g_bus_clk_lock = SP_UNLOCKED;
@@ -72,10 +79,20 @@ static uint32_t g_hal_tick_ms;
 static uint32_t g_hal_last_cyccnt;
 static uint32_t g_hal_cyc_rem;
 
-static noinstrument_function void clear_bss(void)
+static const uint8_t *g_stage0_dtb_blob;
+static uint32_t g_stage0_dtb_max_bytes;
+static uint32_t g_stage0_boot_flags;
+
+static noinstrument_function void clear_range(uint8_t *start, uint8_t *end)
 {
-  volatile uint32_t *dst = (volatile uint32_t *)(uintptr_t)_sbss;
-  while (dst < (const volatile uint32_t *)(uintptr_t)_ebss)
+  volatile uint32_t *dst;
+  if (start == NULL || end == NULL || end <= start)
+    {
+      return;
+    }
+
+  dst = (volatile uint32_t *)(uintptr_t)start;
+  while (dst < (const volatile uint32_t *)(uintptr_t)end)
     {
       *dst++ = 0u;
     }
@@ -89,6 +106,93 @@ static noinstrument_function void copy_initialized_section(
     {
       *dst++ = *load++;
     }
+}
+
+static void configure_dma_nc_mpu_regions(void)
+{
+  MPU_Region_InitTypeDef mpu_init = { 0 };
+
+  /* D2 SRAM1 + SRAM2 [0x30000000, 0x30008000): 32 KB Normal Non-Cacheable
+   * (TEX=001, C=0, B=0) so CPU unaligned accesses and memcpy never fault.
+   */
+  mpu_init.Enable           = MPU_REGION_ENABLE;
+  mpu_init.Number           = MPU_REGION_NUMBER0;
+  mpu_init.BaseAddress      = 0x30000000u;
+  mpu_init.Size             = MPU_REGION_SIZE_32KB;
+  mpu_init.SubRegionDisable = 0x00u;
+  mpu_init.TypeExtField     = MPU_TEX_LEVEL1;
+  mpu_init.AccessPermission = MPU_REGION_FULL_ACCESS;
+  mpu_init.DisableExec      = MPU_INSTRUCTION_ACCESS_DISABLE;
+  mpu_init.IsShareable      = MPU_ACCESS_SHAREABLE;
+  mpu_init.IsCacheable      = MPU_ACCESS_NOT_CACHEABLE;
+  mpu_init.IsBufferable     = MPU_ACCESS_NOT_BUFFERABLE;
+  HAL_MPU_ConfigRegion(&mpu_init);
+
+  /* D3 SRAM4 [0x38000000, 0x38004000): 16 KB Normal Non-Cacheable for BDMA */
+  mpu_init.Number      = MPU_REGION_NUMBER1;
+  mpu_init.BaseAddress = 0x38000000u;
+  mpu_init.Size        = MPU_REGION_SIZE_16KB;
+  HAL_MPU_ConfigRegion(&mpu_init);
+}
+
+static const os_dtb_early_header *stage0_select_dtb(void)
+{
+#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
+  uintptr_t dtb_start = (uintptr_t)__os_dtb_start;
+  uintptr_t dtb_end   = (uintptr_t)__os_dtb_end;
+  uint32_t part_flags = OS_BOOT_FLAG_FALLBACK_DTB;
+
+  if (dtb_start != 0u && dtb_end > dtb_start)
+    {
+      uint32_t part_bytes = (uint32_t)(dtb_end - dtb_start);
+      if (os_dtb_early_header_check(
+              __os_dtb_start,
+              part_bytes,
+              g_os_platform_boot_desc.expected_fingerprint,
+              &part_flags))
+        {
+          g_stage0_dtb_blob = __os_dtb_start;
+          g_stage0_dtb_max_bytes = part_bytes;
+          g_stage0_boot_flags = OS_BOOT_FLAG_NONE;
+          return (const os_dtb_early_header *)(uintptr_t)__os_dtb_start;
+        }
+    }
+
+  if (g_os_platform_boot_desc.default_dtb != NULL &&
+      g_os_platform_boot_desc.default_dtb_size > 0u &&
+      os_dtb_early_header_valid(
+          g_os_platform_boot_desc.default_dtb,
+          g_os_platform_boot_desc.default_dtb_size,
+          g_os_platform_boot_desc.expected_fingerprint))
+    {
+      g_stage0_dtb_blob = g_os_platform_boot_desc.default_dtb;
+      g_stage0_dtb_max_bytes = g_os_platform_boot_desc.default_dtb_size;
+      g_stage0_boot_flags = part_flags | OS_BOOT_FLAG_FALLBACK_DTB;
+      return (const os_dtb_early_header *)(uintptr_t)g_os_platform_boot_desc.default_dtb;
+    }
+
+  /* §6.3: Both partition DTB and embedded default DTB failed -> halt */
+  for (;;)
+    {
+      __NOP();
+    }
+#else
+  return NULL;
+#endif
+}
+
+const uint8_t *stm32h7_stage0_dtb_blob(uint32_t *out_max_bytes,
+                                       uint32_t *out_boot_flags)
+{
+  if (out_max_bytes != NULL)
+    {
+      *out_max_bytes = g_stage0_dtb_max_bytes;
+    }
+  if (out_boot_flags != NULL)
+    {
+      *out_boot_flags = g_stage0_boot_flags;
+    }
+  return g_stage0_dtb_blob;
 }
 
 static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void);
@@ -106,6 +210,7 @@ __attribute__((naked, no_instrument_function)) void __start(void)
 
 static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
 {
+  const os_dtb_early_header *early_hdr;
   uint32_t irqn;
 
 #ifdef CONFIG_ARMV7M_STACKCHECK
@@ -135,7 +240,16 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
 
   HAL_MPU_Disable();
   mpu_early_reset();
-  clear_bss();
+
+  /* Enable D2 SRAM1/2 & D3 SRAM4 clocks before clearing Non-Cacheable BSS */
+  LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_D2SRAM1 |
+                           LL_AHB2_GRP1_PERIPH_D2SRAM2);
+  LL_AHB4_GRP1_EnableClock(LL_AHB4_GRP1_PERIPH_SRAM4);
+
+  clear_range(_sbss, _ebss);
+  clear_range(_sdma_nc_d2, _edma_nc_d2);
+  clear_range(_sdma_nc_d3, _edma_nc_d3);
+
 #if defined(CONFIG_STACK_COLORATION) && \
     defined(CONFIG_ARCH_INTERRUPTSTACK) && CONFIG_ARCH_INTERRUPTSTACK > 3
   arm_color_intstack();
@@ -156,7 +270,7 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
   SysTick->CTRL = 0u;
   SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk | SCB_ICSR_PENDSVCLR_Msk;
   HAL_NVIC_SetPriorityGrouping(NVIC_PRIORITYGROUP_4);
-  for (irqn = 0u; irqn < (uint32_t)DT_STM32H7_EXT_IRQ_COUNT; irqn++)
+  for (irqn = 0u; irqn < (uint32_t)(NR_IRQS - ARMV7M_IRQ_EXTINT); irqn++)
     {
       HAL_NVIC_DisableIRQ((IRQn_Type)irqn);
       HAL_NVIC_ClearPendingIRQ((IRQn_Type)irqn);
@@ -169,10 +283,6 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
 #endif
 
   irq_initialize();
-  /* arm_nvic.c initializes PendSV to NVIC_SYSH_PRIORITY_DEFAULT (0x80 = prio 8);
-   * lower PendSV to minimum preempt priority (0xf0 = prio 15) so prio 9..15
-   * ISRs never get preempted mid-handler by PendSV (Cortex-M7 INVPC fault).
-   */
   HAL_NVIC_SetPriority(PendSV_IRQn,
                        (uint32_t)(NVIC_SYSH_PRIORITY_MIN >>
                                   (8u - __NVIC_PRIO_BITS)),
@@ -181,15 +291,14 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
   arm_stack_check_init();
 #endif
 
-  g_core_clock_hz = stm32h7_variant_clock_init();
-  stm32h7_early_uart_init();
+  /* §6.3 Stage 0: validate fixed 224-byte early header BEFORE PLL & Cache */
+  early_hdr = stage0_select_dtb();
+  g_core_clock_hz = stm32h7_variant_clock_init(early_hdr);
 
   mpu_reset();
-#ifdef CONFIG_ARM_MPU
+  configure_dma_nc_mpu_regions();
   HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
-#endif
 
-  /* STM32H7 INITITCMEN/INITDTCMEN reset high; align TCMCR with CONFIG_ARMV7M_*TCM */
 #ifdef CONFIG_ARMV7M_ITCM
   SCB->ITCMCR = (SCB->ITCMCR & ~(SCB_ITCMCR_EN_Msk | SCB_ITCMCR_RMW_Msk |
                                  SCB_ITCMCR_RETEN_Msk)) |
@@ -197,21 +306,15 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
 #else
   SCB->ITCMCR &= ~SCB_ITCMCR_EN_Msk;
 #endif
-#ifdef CONFIG_ARMV7M_DTCM
-  /* STM32H7 DTCM has dual 32-bit ports with native byte writes; never set RMW */
+  /* Keep Cortex-M7 128 KB DTCM enabled so .dtcm_bss / CPU-tight buffers work */
   SCB->DTCMCR = (SCB->DTCMCR & ~(SCB_DTCMCR_EN_Msk | SCB_DTCMCR_RMW_Msk |
                                  SCB_DTCMCR_RETEN_Msk)) |
                 SCB_DTCMCR_EN_Msk | SCB_DTCMCR_RETEN_Msk;
-#else
-  SCB->DTCMCR &= ~SCB_DTCMCR_EN_Msk;
-#endif
   __DSB();
   __ISB();
+  clear_range(_sdtcm_bss, _edtcm_bss);
 
-  /* Per ST SystemInit (system_stm32h7xx.c): FMC Bank1 resets with MBKEN=1;
-   * disable it before enabling I/D-Cache so speculative Cortex-M7 linefills to
-   * 0x60000000 cannot stall AXI / FMC.
-   */
+  /* Disable FMC Bank1 before enabling I/D-Cache to prevent speculative stalls */
   if (!LL_AHB3_GRP1_IsEnabledClock(LL_AHB3_GRP1_PERIPH_FMC))
     {
       LL_AHB3_GRP1_EnableClock(LL_AHB3_GRP1_PERIPH_FMC);
@@ -223,11 +326,9 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
       FMC_Bank1_R->BTCR[0] = 0x000030D2u;
     }
 
-  boot_trace_putc('A');
 #ifdef CONFIG_ARMV7M_ICACHE
   up_enable_icache();
 #endif
-  boot_trace_putc('B');
 #ifdef CONFIG_ARMV7M_DCACHE
 #  ifdef CONFIG_ARMV7M_DCACHE_WRITETHROUGH
   SCB->CACR |= SCB_CACR_FORCEWT_Msk | SCB_CACR_SIWT_Msk;
@@ -237,11 +338,14 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
   __DSB();
   up_enable_dcache();
 #endif
-  boot_trace_putc('C');
+
+#ifdef CONFIG_OS_UART
+  stm32h7_early_uart_init(early_hdr);
+#endif
+
 #ifdef CONFIG_ARCH_PERF_EVENTS
   up_perf_init((void *)(uintptr_t)g_core_clock_hz);
 #endif
-  boot_trace_putc('D');
   nx_start();
 }
 
@@ -347,9 +451,6 @@ static uint32_t hal_hsi_ker_hz(void)
   return (uint32_t)HSI_VALUE;
 }
 
-/* ST's HAL_RCCEx_GetPeriphCLKFreq omits USART1..10 & LPUART1 (returns 0);
- * mirror ST's official UART_SetConfig clock-source evaluation here.
- */
 uint32_t stm32h7_periph_clock_hz(uint64_t hal_periph_clk)
 {
   if (hal_periph_clk == RCC_PERIPHCLK_USART16)
@@ -436,9 +537,6 @@ HAL_StatusTypeDef HAL_InitTick(uint32_t TickPriority)
 {
   irqstate_t flags = up_irq_save();
 
-  /* Pre-OS HAL timeouts use DWT->CYCCNT in HAL_GetTick(), and post-OS SysTick
-   * is owned exclusively by NuttX up_timer_initialize(). Never arm SysTick here.
-   */
   g_hal_last_cyccnt = DWT->CYCCNT;
   g_hal_cyc_rem = 0u;
   if (TickPriority < (1UL << __NVIC_PRIO_BITS))
@@ -463,9 +561,6 @@ void HAL_ResumeTick(void)
 {
 }
 
-/* Deterministic HAL millisecond timebase across pre-OS boot, masked-IRQ
- * critical sections (e.g. HAL_UART_Init), and normal post-OS execution.
- */
 uint32_t HAL_GetTick(void)
 {
   uint32_t primask = __get_PRIMASK();

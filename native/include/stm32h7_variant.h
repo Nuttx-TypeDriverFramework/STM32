@@ -1,11 +1,11 @@
 #ifndef __MODULES_ST_STM32H7_INCLUDE_STM32H7_VARIANT_H
 #define __MODULES_ST_STM32H7_INCLUDE_STM32H7_VARIANT_H
 
+#include <nuttx/typed/platform.h>
+#include <nuttx/typed/types.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <nuttx/typed/dma.h>
-#include <nuttx/typed/types.h>
 
 #ifdef USE_HAL_DRIVER
 #  ifdef UNUSED
@@ -13,13 +13,14 @@
 #  endif
 #  define UNUSED(x) ((void)(x))
 #  ifdef FAR
+#    define _STM32H7_SAVED_FAR
 #    undef FAR
-#    include "stm32h7xx_hal.h"
-#    include "stm32h7xx_ll_bus.h"
+#  endif
+#  include "stm32h7xx_hal.h"
+#  include "stm32h7xx_ll_bus.h"
+#  ifdef _STM32H7_SAVED_FAR
 #    define FAR
-#  else
-#    include "stm32h7xx_hal.h"
-#    include "stm32h7xx_ll_bus.h"
+#    undef _STM32H7_SAVED_FAR
 #  endif
 #endif
 
@@ -27,116 +28,70 @@
 extern "C" {
 #endif
 
-/* Canonical bus master IDs & cache geometry shared across the STM32H7 family */
+/* Canonical bus master IDs & cache geometry across STM32H7 (RM0468 Table 6) */
 
-#define STM32H7_CPU_MASTER_ID      1u
-#define STM32H7_DMA1_MASTER_ID     2u
-#define STM32H7_DMA2_MASTER_ID     3u
-#define STM32H7_DCACHE_LINE_BYTES  32u
+#define STM32H7_CPU_MASTER_ID         1u
+#define STM32H7_DMA1_MASTER_ID        2u
+#define STM32H7_DMA2_MASTER_ID        3u
+#define STM32H7_BDMA_MASTER_ID        4u
+#define STM32H7_MDMA_MASTER_ID        5u
+#define STM32H7_SDMMC1_IDMA_MASTER_ID 6u
+#define STM32H7_SDMMC2_IDMA_MASTER_ID 7u
+#define STM32H7_ETH_DMA_MASTER_ID     8u
+#define STM32H7_DCACHE_LINE_BYTES     32u
 
-/* Canonical chip-wide shared provider device IDs */
-
-#define STM32H7_PROVIDER_DEV_RCC   100u
-#define STM32H7_PROVIDER_DEV_GPIO  101u
-#define STM32H7_PROVIDER_DEV_IRQ   102u
-#define STM32H7_PROVIDER_DEV_DMA   103u
-
-typedef struct stm32h7_memory_region
-{
-  uintptr_t base;
-  size_t    bytes;
-  uint8_t   access;
-  uint8_t   dma12_reachable;
-  uint8_t   cacheable_sram;
-} stm32h7_memory_region;
-
-/* Parameterized ST LL bus clock group IDs (HAL only offers per-instance token-pasted macros) */
+/* Stage-0 early clock blob magic ("CKH7") */
+#define STM32H7_EARLY_CLOCK_MAGIC     UINT32_C(0x37484B43)
 
 typedef enum stm32h7_ll_bus_group
 {
-  STM32H7_LL_BUS_AHB1_GRP1 = 1,
-  STM32H7_LL_BUS_AHB2_GRP1 = 2,
-  STM32H7_LL_BUS_AHB3_GRP1 = 3,
-  STM32H7_LL_BUS_AHB4_GRP1 = 4,
-  STM32H7_LL_BUS_APB1_GRP1 = 5,
-  STM32H7_LL_BUS_APB1_GRP2 = 6,
-  STM32H7_LL_BUS_APB2_GRP1 = 7,
-  STM32H7_LL_BUS_APB3_GRP1 = 8,
-  STM32H7_LL_BUS_APB4_GRP1 = 9
+  STM32H7_LL_BUS_AHB1_GRP1 = 1u,
+  STM32H7_LL_BUS_AHB2_GRP1 = 2u,
+  STM32H7_LL_BUS_AHB3_GRP1 = 3u,
+  STM32H7_LL_BUS_AHB4_GRP1 = 4u,
+  STM32H7_LL_BUS_APB1_GRP1 = 5u,
+  STM32H7_LL_BUS_APB1_GRP2 = 6u,
+  STM32H7_LL_BUS_APB2_GRP1 = 7u,
+  STM32H7_LL_BUS_APB3_GRP1 = 8u,
+  STM32H7_LL_BUS_APB4_GRP1 = 9u
 } stm32h7_ll_bus_group;
 
-bool stm32h7_ll_bus_clock_control(uint8_t bus_group, uint32_t periph_mask,
-                                  bool enable, bool pulse_reset);
-
-#ifdef USE_HAL_DRIVER
-
-/* Official ST HAL / LL descriptors emitted directly in platform_description.c */
-
-typedef struct stm32h7_clock_hw_config
+typedef struct stm32h7_clock_plan_t
 {
-  uint8_t  bus_group;
-  uint32_t ll_bus_periph;
-  uint64_t hal_periph_clk;
-} stm32h7_clock_hw_config;
+  uint32_t hse_hz;
+  uint32_t cpu_hz;
+  uint32_t hclk_hz;
+  uint32_t apb1_divider;
+  uint32_t apb2_divider;
+  uint32_t apb3_divider;
+  uint32_t apb4_divider;
+  uint32_t pll1_m;
+  uint32_t pll1_n;
+  uint32_t pll1_p;
+  uint32_t pll_source;
+  uint32_t sysclk_source;
+  uint32_t vos_scale;
+} stm32h7_clock_plan_t;
 
-typedef struct stm32h7_pin_hw_entry
-{
-  GPIO_TypeDef    *port;
-  uint32_t         ahb4_periph;
-  uint8_t          port_index;
-  uint8_t          has_sleep;
-  uint8_t          initial_set;
-  GPIO_InitTypeDef active;
-  GPIO_InitTypeDef sleep;
-} stm32h7_pin_hw_entry;
-
-typedef struct stm32h7_pin_state_hw_config
-{
-  const stm32h7_pin_hw_entry *entries;
-  uint32_t                    entry_count;
-} stm32h7_pin_state_hw_config;
-
-typedef struct stm32h7_irq_hw_config
-{
-  IRQn_Type irqn;
-  uint8_t   priority;
-} stm32h7_irq_hw_config;
-
-typedef struct stm32h7_dma_route_hw_config
-{
-  DMA_TypeDef        *controller;
-  DMA_Stream_TypeDef *stream;
-  uint32_t            ll_stream;
-  uint32_t            ahb1_periph;
-  IRQn_Type           irqn;
-  uint8_t             irq_priority;
-  DMA_InitTypeDef     init;
-} stm32h7_dma_route_hw_config;
-
-typedef struct stm32h7_uart_hw_config
-{
-  USART_TypeDef             *instance;
-  uint8_t                    enable_fifo;
-  uint32_t                   tx_fifo_thresh;
-  uint32_t                   rx_fifo_thresh;
-  uint64_t                   hal_periph_clk;
-  UART_InitTypeDef           init_defaults;
-  UART_AdvFeatureInitTypeDef adv_defaults;
-} stm32h7_uart_hw_config;
+bool stm32h7_ll_bus_clock_control(uint8_t bus_group,
+                                  uint32_t periph_mask,
+                                  bool enable,
+                                  bool pulse_reset);
 
 uint32_t stm32h7_periph_clock_hz(uint64_t hal_periph_clk);
 
-#endif /* USE_HAL_DRIVER */
-
-/* Sub-series silicon contract implemented per silicon line (chip/stm32h7<line>/) */
+/* Sub-series silicon hooks (chip/stm32h7<line>/) */
 
 void stm32h7_variant_supply_init(void);
-uint32_t stm32h7_variant_clock_init(void);
+uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr);
 uint32_t stm32h7_variant_core_clock_hz(void);
-
 os_result stm32h7_variant_silicon_identify(uint32_t *out_dev_id,
                                            uint16_t *out_rev_id);
-const stm32h7_memory_region *stm32h7_variant_memory_map(size_t *out_count);
+
+const uint8_t *stm32h7_stage0_dtb_blob(uint32_t *out_max_bytes,
+                                       uint32_t *out_boot_flags);
+
+os_result stm32h7_memory_initialize(const os_platform_boot_desc *boot_desc);
 
 #ifdef __cplusplus
 }

@@ -32,30 +32,38 @@ set(_stm32h7_vendor_sources
 
 if(CONFIG_TYPED_DRIVER_FRAMEWORK)
   list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_memory.c"
     "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_rcc_provider.c"
     "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_gpio_provider.c"
-    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_irq_provider.c")
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_irq_provider.c"
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_dma_provider.c")
   list(APPEND _stm32h7_vendor_sources
     "${_stm32h7_hal}/Src/stm32h7xx_hal_dma.c"
     "${_stm32h7_hal}/Src/stm32h7xx_hal_dma_ex.c")
 endif()
 
-if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_OS_DMA)
-  list(APPEND _stm32h7_own_sources
-    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_memory.c"
-    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_dma_provider.c")
-endif()
-
 if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_OS_UART)
   list(APPEND _stm32h7_own_sources
-    "${CMAKE_CURRENT_LIST_DIR}/stm32h7_uart_early.c"
+    "${CMAKE_CURRENT_LIST_DIR}/stm32h7_uart_early.c")
+else()
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/stm32_console_stub.c")
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_UART)
+  list(APPEND _stm32h7_own_sources
     "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_uart.c")
   list(APPEND _stm32h7_vendor_sources
     "${_stm32h7_hal}/Src/stm32h7xx_hal_uart.c"
     "${_stm32h7_hal}/Src/stm32h7xx_hal_uart_ex.c")
-else()
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_SPI)
   list(APPEND _stm32h7_own_sources
-    "${CMAKE_CURRENT_LIST_DIR}/stm32_console_stub.c")
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_spi.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_spi.c"
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_spi_ex.c")
 endif()
 
 set(_stm32h7_sources ${_stm32h7_own_sources} ${_stm32h7_vendor_sources})

@@ -4,8 +4,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "stm32h7_cmsis.h"
-#include "stm32h7xx_ll_pwr.h"
+#include <stm32h7_cmsis.h>
+#include <stm32h7xx_ll_pwr.h>
 
 #ifndef STM32H723xx
 #  error "stm32h723_clock.c requires STM32H723xx"
@@ -304,7 +304,7 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
   osc_init.OscillatorType = RCC_OSCILLATORTYPE_HSI;
   osc_init.HSIState = RCC_HSI_DIV1;
   osc_init.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-  if (pll_src == RCC_PLLSOURCE_HSE)
+  if (sys_src == RCC_SYSCLKSOURCE_PLLCLK && pll_src == RCC_PLLSOURCE_HSE)
     {
       osc_init.OscillatorType |= RCC_OSCILLATORTYPE_HSE;
       osc_init.HSEState = RCC_HSE_ON;
@@ -375,18 +375,37 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
 
   periph_init.PeriphClockSelection = RCC_PERIPHCLK_USART16 |
                                      RCC_PERIPHCLK_USART234578 |
-                                     RCC_PERIPHCLK_SPI45;
+                                     RCC_PERIPHCLK_LPUART1 |
+                                     RCC_PERIPHCLK_SPI123 |
+                                     RCC_PERIPHCLK_SPI45 |
+                                     RCC_PERIPHCLK_SPI6;
   periph_init.Usart16ClockSelection =
       (mux_flags & 1u) != 0u ? RCC_USART16910CLKSOURCE_HSI :
                                RCC_USART16910CLKSOURCE_D2PCLK2;
   periph_init.Usart234578ClockSelection =
       (mux_flags & 2u) != 0u ? RCC_USART234578CLKSOURCE_HSI :
                                RCC_USART234578CLKSOURCE_D2PCLK1;
-  periph_init.Spi45ClockSelection = RCC_SPI45CLKSOURCE_D2PCLK2;
+  periph_init.Lpuart1ClockSelection =
+      (mux_flags & 4u) != 0u ? RCC_LPUART1CLKSOURCE_HSI :
+                               RCC_LPUART1CLKSOURCE_D3PCLK1;
+
+  /* DS13313: SPI4/5 & SPI6 kernel clocks must not exceed 125 MHz at VOS0 */
+  periph_init.Spi45ClockSelection =
+      HAL_RCC_GetPCLK2Freq() <= 125000000u ? RCC_SPI45CLKSOURCE_D2PCLK2 :
+                                             RCC_SPI45CLKSOURCE_HSI;
+  periph_init.Spi6ClockSelection =
+      HAL_RCCEx_GetD3PCLK1Freq() <= 125000000u ? RCC_SPI6CLKSOURCE_D3PCLK1 :
+                                                 RCC_SPI6CLKSOURCE_HSI;
+
   if (sys_src == RCC_SYSCLKSOURCE_PLLCLK)
     {
-      periph_init.PeriphClockSelection |= RCC_PERIPHCLK_SPI123;
       periph_init.Spi123ClockSelection = RCC_SPI123CLKSOURCE_PLL;
+    }
+  else
+    {
+      periph_init.PeriphClockSelection |= RCC_PERIPHCLK_CKPER;
+      periph_init.CkperClockSelection = RCC_CLKPSOURCE_HSI;
+      periph_init.Spi123ClockSelection = RCC_SPI123CLKSOURCE_CLKP;
     }
 
   if (HAL_RCCEx_PeriphCLKConfig(&periph_init) != HAL_OK)

@@ -22,6 +22,7 @@ typedef struct stm32h7_pin_hw_entry
   uint32_t pull;
   uint32_t speed;
   uint32_t alternate;
+  bool analog_switch;
 } stm32h7_pin_hw_entry;
 
 struct stm32h7_gpio_config

@@ -48,6 +48,12 @@ internal sealed class Stm32H723DeviceTree : Stm32H7DeviceTree
         if (H723HalRoutes.Uarts.TryGetValue(name, out var uart))
             return new UartPeripheral(chip, name, instanceMacro, source,
                 uart.Id, uart.RegisterBase, uart.Irq, uart.Rx, uart.Tx);
+        if (H723HalRoutes.Spis.TryGetValue(name, out var spi))
+            return new SPIPeripheral(chip, name, instanceMacro, source,
+                spi.Id, spi.RegisterBase, spi.Irq, spi.Rx, spi.Tx,
+                spi.BusGroupMacro, spi.BusGroupVal,
+                spi.BusPeriphMacro, spi.BusPeriphVal,
+                spi.PeriphClkMacro, spi.PeriphClkVal);
         return device switch
         {
             Device.DMA1 => new DmaPeripheral(chip, name, instanceMacro, source, 2, H723HalRoutes.DmaStreamIrqs[0]),

@@ -21,6 +21,8 @@ public abstract class Stm32H7ClockPlan
 
     public abstract void Validate();
     public abstract uint UartKernelHz(UartPeripheral instance, UartClockSource source);
+    public virtual uint SpiKernelHz(SPIPeripheral instance) =>
+        throw new InvalidDataException($"OSCFG_CLOCK: unsupported SPI kernel clock for {instance.Name}");
     public abstract IReadOnlyDictionary<string, string> HalFields(
         IEnumerable<(UartPeripheral Instance, UartClockSource Source)> selection);
 }
@@ -95,6 +97,8 @@ public sealed partial class ChipPin
     public PartSelection Part { get; }
     public string Name { get; }
     public int PhysicalPosition { get; }
+    public string PadName => Name.Split('(', '-')[0];
+    public bool IsAnalogSwitchPad => PadName.EndsWith("_C", StringComparison.Ordinal);
     public string GpioName => Name.Split('(', '-', '_')[0];
     public uint PortIndex => (uint)(Name[1] - 'A');
     public uint Line => uint.Parse(GpioName.AsSpan(2), CultureInfo.InvariantCulture);

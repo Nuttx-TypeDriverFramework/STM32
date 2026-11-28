@@ -8,8 +8,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "stm32h7_cmsis.h"
-#include "stm32h7xx_ll_bus.h"
+#include <stm32h7_cmsis.h>
+#include <stm32h7xx_ll_bus.h>
 
 #define GPIO_RESULT(c)         ((os_result){ (c), OS_DOMAIN_GPIO, 0u, 0u })
 #define STM32H7_MAX_GPIO_PORTS 11u
@@ -83,6 +83,52 @@ static void apply_hal_pin(const stm32h7_pin_hw_entry *entry)
 
   (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB4_GRP1, ahb4_periph,
                                      true, false);
+
+  /* Configure SYSCFG PMCR analog switch on dual-pad PA0/PA1/PC2/PC3 pins:
+   * *_CLOSE connects the *_C analog pad to the GPIO cell; *_OPEN isolates it.
+   */
+  if (entry->port_index == 0u &&
+      (entry->pin_mask == GPIO_PIN_0 || entry->pin_mask == GPIO_PIN_1))
+    {
+      (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_APB4_GRP1,
+                                         LL_APB4_GRP1_PERIPH_SYSCFG,
+                                         true, false);
+      if (entry->pin_mask == GPIO_PIN_0)
+        {
+          HAL_SYSCFG_AnalogSwitchConfig(
+              SYSCFG_SWITCH_PA0,
+              entry->analog_switch ? SYSCFG_SWITCH_PA0_CLOSE :
+                                     SYSCFG_SWITCH_PA0_OPEN);
+        }
+      else
+        {
+          HAL_SYSCFG_AnalogSwitchConfig(
+              SYSCFG_SWITCH_PA1,
+              entry->analog_switch ? SYSCFG_SWITCH_PA1_CLOSE :
+                                     SYSCFG_SWITCH_PA1_OPEN);
+        }
+    }
+  else if (entry->port_index == 2u &&
+           (entry->pin_mask == GPIO_PIN_2 || entry->pin_mask == GPIO_PIN_3))
+    {
+      (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_APB4_GRP1,
+                                         LL_APB4_GRP1_PERIPH_SYSCFG,
+                                         true, false);
+      if (entry->pin_mask == GPIO_PIN_2)
+        {
+          HAL_SYSCFG_AnalogSwitchConfig(
+              SYSCFG_SWITCH_PC2,
+              entry->analog_switch ? SYSCFG_SWITCH_PC2_CLOSE :
+                                     SYSCFG_SWITCH_PC2_OPEN);
+        }
+      else
+        {
+          HAL_SYSCFG_AnalogSwitchConfig(
+              SYSCFG_SWITCH_PC3,
+              entry->analog_switch ? SYSCFG_SWITCH_PC3_CLOSE :
+                                     SYSCFG_SWITCH_PC3_OPEN);
+        }
+    }
 
   if (entry->mode == GPIO_MODE_OUTPUT_PP || entry->mode == GPIO_MODE_OUTPUT_OD)
     {

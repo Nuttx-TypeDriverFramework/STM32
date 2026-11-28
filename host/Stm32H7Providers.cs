@@ -30,7 +30,8 @@ public static class Stm32H7Providers
             new CField("mode", new CIdent("GPIO_MODE_AF_PP", HalHeader, 2UL, CIntKind.U32)),
             new CField("pull", new CIdent("GPIO_PULLUP", HalHeader, 1UL, CIntKind.U32)),
             new CField("speed", new CIdent("GPIO_SPEED_FREQ_VERY_HIGH", HalHeader, 3UL, CIntKind.U32)),
-            new CField("alternate", new CInt(0, CIntKind.U32))
+            new CField("alternate", new CInt(0, CIntKind.U32)),
+            new CField("analog_switch", new CBool(false))
         ]);
 
     internal static readonly CStruct DmaRouteSchema = new(
@@ -146,7 +147,8 @@ public static class Stm32H7Providers
                 new CField("mode", new CIdent(modeMacro, HalHeader, modeVal, CIntKind.U32)),
                 new CField("pull", new CIdent(pullMacro, HalHeader, pullVal, CIntKind.U32)),
                 new CField("speed", new CIdent(speedMacro, HalHeader, speedVal, CIntKind.U32)),
-                new CField("alternate", new CInt(alternate, CIntKind.U32))
+                new CField("alternate", new CInt(alternate, CIntKind.U32)),
+                new CField("analog_switch", new CBool(pin.IsAnalogSwitchPad))
             ]);
     }
 

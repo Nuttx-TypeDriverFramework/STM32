@@ -6,7 +6,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "stm32h7_cmsis.h"
+#include <stm32h7_cmsis.h>
 
 #define H723_SILICON_DEV_ID 0x0483u
 #define H723_SOC_RES(c)     ((os_result){ (c), OS_DOMAIN_PLATFORM, 0u, 0u })

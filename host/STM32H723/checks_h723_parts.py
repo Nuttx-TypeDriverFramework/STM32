@@ -29,6 +29,12 @@ catch (InvalidDataException e) when (e.Message.Contains("does not apply to STM32
 Check(z.PA9.Signals.Contains("USART1_TX") && z.PG11.Part == z);
 Check(z.USART1.Part == z && v.USART1.Part == v && z.USART1 != v.USART1);
 Check(z.USART1.InterruptNumber == 37 && z.USART1.RxDmaRequestNumber == 41 && z.USART1.TxDmaRequestNumber == 42);
+Check(z.SPI2.Part == z && v.SPI2.Part == v && z.SPI2 != v.SPI2);
+Check(z.SPI4.InstanceNumber == 4 && z.SPI4.InterruptNumber == 84 && z.SPI4.RxDmaRequestNumber == 83 && z.SPI4.TxDmaRequestNumber == 84);
+Check(z.PC2_C.IsAnalogSwitchPad && z.PC2_C.PadName == "PC2_C" && z.PC2_C.GpioName == "PC2" && z.PC2_C.AlternateFunction("SPI2_MISO") == 5);
+Check(z.PC3_C.IsAnalogSwitchPad && z.PC3_C.PadName == "PC3_C" && z.PC3_C.GpioName == "PC3" && z.PC3_C.AlternateFunction("SPI2_MOSI") == 5);
+Check(!z.PA9.IsAnalogSwitchPad && z.PA9.AlternateFunction("LPUART1_TX") == 3 && z.PB6.AlternateFunction("LPUART1_TX") == 8);
+Check(z.PE12.AlternateFunction("SPI4_SCK") == 5 && z.PB4.AlternateFunction("SPI2_NSS") == 7 && z.PA5.AlternateFunction("SPI6_SCK") == 8);
 Check(z.DMA1.Stream7.InterruptNumber == 47 && z.DMA1.Stream7.Controller == z.DMA1);
 Check(z.AvailableInstances.Contains("SPI5") && v.AvailableInstances.Contains("SPI5"));
 Unavailable(() => v.PG11, "LQFP100", "PG11");
@@ -62,17 +68,35 @@ foreach (var property in typeof(DmaPeripheral).GetProperties().Where(p => p.Prop
     var stream = (ChipDmaStream)property.GetValue(dma)!;
     Console.WriteLine($"STREAM {dma.Name}_Stream{stream.Number} {stream.InterruptNumber}");
 }
+Check(plan.SpiKernelHz(z.SPI1) == 137_500_000 && plan.SpiKernelHz(z.SPI4) == 64_000_000 && plan.SpiKernelHz(z.SPI6) == 64_000_000);
+var hsiPlan = new H723ClockPlan {
+    HseCrystalHz = 0, Pll1Source = Pll1ClockSource.Hsi,
+    Pll1M = 0, Pll1N = 0, Pll1P = 0, SystemSource = SystemClockSource.Hsi,
+    CpuDivider = 1, AhbDivider = 1, Apb1Divider = 1, Apb2Divider = 1, Apb3Divider = 1, Apb4Divider = 1 };
+hsiPlan.Validate();
+Check(hsiPlan.CpuHz == 64_000_000 && hsiPlan.SpiKernelHz(z.SPI1) == 64_000_000 && hsiPlan.SpiKernelHz(z.SPI4) == 64_000_000);
+foreach (var property in typeof(PartSelection).GetProperties().Where(p => p.PropertyType == typeof(SPIPeripheral)))
+{
+    var spi = (SPIPeripheral)property.GetValue(z)!;
+    string rx = spi.HasDmaRequests ? spi.RxDmaRequestNumber.ToString() : "none";
+    string tx = spi.HasDmaRequests ? spi.TxDmaRequestNumber.ToString() : "none";
+    Console.WriteLine($"SPI {spi.InstanceNumber} {spi.Name} 0x{spi.RegisterBase:x8} {spi.InterruptNumber} {rx} {tx}");
+}
 """)
     output = run()
     rows = re.findall(r"^UART (\d+) (\w+) (0x[0-9a-f]+) (\d+) (\d+) (\d+) (true|false)$", output, re.M)
+    spis = re.findall(r"^SPI (\d+) (\w+) (0x[0-9a-f]+) (\d+) (\w+) (\w+)$", output, re.M)
     streams = re.findall(r"^STREAM (\w+) (\d+)$", output, re.M)
-    assert len(rows) == 10 and len(streams) == 16, output
+    assert len(rows) == 10 and len(spis) == 6 and len(streams) == 16, output
     checks = ['#include "stm32h7xx_hal_dma.h"']
     for number, name, reg_base, irq, rx, tx, apb2 in rows:
         bus = "APB2" if apb2 == "true" else "APB1L"
         checks.append(f'_Static_assert({name}_BASE == {reg_base}u && {name}_IRQn == {irq} && '
                       f'DMA_REQUEST_{name}_RX == {rx} && DMA_REQUEST_{name}_TX == {tx} && '
                       f'RCC_{bus}ENR_{name}EN, "{name}");')
+    for number, name, reg_base, irq, rx, tx in spis:
+        dma_expr = "1" if rx == "none" else f"DMA_REQUEST_{name}_RX == {rx} && DMA_REQUEST_{name}_TX == {tx}"
+        checks.append(f'_Static_assert({name}_BASE == {reg_base}u && {name}_IRQn == {irq} && {dma_expr}, "{name}");')
     for name, irq in streams:
         checks.append(f'_Static_assert({name}_IRQn == {irq}, "{name}");')
     hal = HOST.parent / "hal"

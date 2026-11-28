@@ -38,7 +38,9 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
         Plan.Apb3Divider == 0 ||
         Plan.Apb4Divider == 0 ||
         (Plan is H723ClockPlan h723 &&
-            (h723.Pll1M == 0 || h723.Pll1P == 0 || h723.CpuDivider == 0 || h723.AhbDivider == 0));
+            (h723.CpuDivider == 0 ||
+             h723.AhbDivider == 0 ||
+             (h723.SystemSource == SystemClockSource.Pll1P && (h723.Pll1M == 0 || h723.Pll1P == 0))));
 
     internal static string StripOscfgPrefix(string message)
     {
@@ -139,8 +141,11 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
         }
     }
 
-    public byte[]? EncodeEarlyClockBlob()
+    public byte[]? EncodeEarlyClockBlob() => EncodeEarlyClockBlob([]);
+
+    public byte[]? EncodeEarlyClockBlob(IReadOnlyList<IDeviceNode> devices)
     {
+        ArgumentNullException.ThrowIfNull(devices);
         if (HasZeroDivider())
             return null;
 
@@ -156,6 +161,36 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
         if (Plan is not H723ClockPlan h723)
             return null;
 
+        UartClockSource? usart16910Src = null;
+        UartClockSource? usart234578Src = null;
+        UartClockSource? lpuart1Src = null;
+
+        foreach (var dev in devices)
+        {
+            if (dev is not Stm32H7UartNode uart)
+                continue;
+
+            string inst = uart.Instance.Name;
+            if (inst == "LPUART1")
+            {
+                if (lpuart1Src is { } prev && prev != uart.KernelSource)
+                    throw new InvalidDataException("OSCFG_CLOCK_CONFLICT: LPUART1 kernel clock sources conflict.");
+                lpuart1Src = uart.KernelSource;
+            }
+            else if (inst is "USART1" or "USART6" or "UART9" or "USART10")
+            {
+                if (usart16910Src is { } prev && prev != uart.KernelSource)
+                    throw new InvalidDataException("OSCFG_CLOCK_CONFLICT: UARTs sharing RCC mux Usart16910 must select the same kernel clock source.");
+                usart16910Src = uart.KernelSource;
+            }
+            else
+            {
+                if (usart234578Src is { } prev && prev != uart.KernelSource)
+                    throw new InvalidDataException("OSCFG_CLOCK_CONFLICT: UARTs sharing RCC mux Usart234578 must select the same kernel clock source.");
+                usart234578Src = uart.KernelSource;
+            }
+        }
+
         uint pllSrc = h723.Pll1Source == Pll1ClockSource.HseCrystal ? 2u : 0u;
         uint sysSrc = h723.SystemSource == SystemClockSource.Pll1P ? 3u : 0u;
         uint apbPacked =
@@ -164,7 +199,10 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
             ((h723.Apb3Divider & 0xFFu) << 16) |
             ((h723.Apb4Divider & 0xFFu) << 24);
         uint vosScale = 0u; // PWR_REGULATOR_VOLTAGE_SCALE0 on STM32H723
-        uint muxFlags = 0u;
+        uint muxFlags =
+            (usart16910Src == UartClockSource.Hsi ? 1u : 0u) |
+            (usart234578Src == UartClockSource.Hsi ? 2u : 0u) |
+            (lpuart1Src == UartClockSource.Hsi ? 4u : 0u);
 
         byte[] blob = new byte[15 * 4];
         Span<byte> s = blob;

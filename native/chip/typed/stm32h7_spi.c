@@ -1,9 +1,8 @@
-/* STM32H7 family HAL/LL DMA & IRQ Typed SPI master bus driver */
+/* STM32H7 family HAL/LL explicit split-ops (cpu/dma) Typed SPI master driver */
 #include <nuttx/config.h>
 #include <nuttx/irq.h>
 #include <nuttx/spinlock.h>
 #include <nuttx/typed/backend/spi.h>
-#include <nuttx/typed/dma.h>
 #include <nuttx/typed/driver.h>
 #include <nuttx/typed/platform.h>
 #include <nuttx/typed/provider.h>
@@ -19,24 +18,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
-#include "stm32h7_cmsis.h"
-#include "stm32h7xx_ll_spi.h"
+#include <stm32h7_cmsis.h>
+#include <stm32h7xx_ll_spi.h>
 
-#define STM32H7_MAX_SPI_PORTS      6u
-#define STM32H7_SPI_MAX_TSIZE      32768u
-#define SPI_HW_RES(c)              ((os_result){ (c), OS_DOMAIN_SPI, 0u, 0u })
-
-typedef struct stm32h7_spi_dummy_slot
-{
-  uint8_t tx_fill[STM32H7_DCACHE_LINE_BYTES];
-  uint8_t rx_sink[STM32H7_DCACHE_LINE_BYTES];
-} stm32h7_spi_dummy_slot;
-
-#ifdef CONFIG_OS_DMA
-_Alignas(STM32H7_DCACHE_LINE_BYTES)
-static stm32h7_spi_dummy_slot g_spi_dma_dummy[STM32H7_MAX_SPI_PORTS]
-    __attribute__((section(".bss.dma_nc_d2_spi")));
-#endif
+#define STM32H7_MAX_SPI_PORTS 6u
+#define STM32H7_SPI_MAX_TSIZE 32768u
+#define SPI_HW_RES(c)         ((os_result){ (c), OS_DOMAIN_SPI, 0u, 0u })
 
 typedef struct stm32h7_spi_port
 {
@@ -47,22 +34,15 @@ typedef struct stm32h7_spi_port
   stm32h7_dma_listener                    tx_dma_listener;
   os_dma_token                            rx_dma_tok;
   os_dma_token                            tx_dma_tok;
-  os_dma_stream                           rx_dma_stream;
-  os_dma_stream                           tx_dma_stream;
-  os_dma_mapping                          duplex_tx_map;
-  os_dma_mapping_info                     rx_dma_seg;
-  os_dma_mapping_info                     tx_dma_seg;
-  bool                                    rx_stream_open;
-  bool                                    tx_stream_open;
   bool                                    rx_dma_done;
   bool                                    tx_dma_done;
+  bool                                    dma_waiting_eot;
 #endif
   const os_device_desc                   *dev;
   const struct stm32h7_spi_driver_config *hw_cfg;
   os_spi_bus                             *family_bus;
   SPI_HandleTypeDef                       hal;
   spinlock_t                              lock;
-  uint32_t                                slot_index;
   const uint8_t                          *tx_buf;
   uint8_t                                *rx_buf;
   uint32_t                                xfer_len;
@@ -70,7 +50,7 @@ typedef struct stm32h7_spi_port
   uint32_t                                step_len;
   uint32_t                                irq_tx_idx;
   uint32_t                                irq_rx_idx;
-  bool                                    use_dma;
+  bool                                    active_is_dma;
   bool                                    xfer_active;
   bool                                    configured;
   bool                                    in_use;
@@ -146,151 +126,6 @@ static uint32_t choose_baud_prescaler(uint32_t kernel_hz,
 }
 
 #ifdef CONFIG_OS_DMA
-static void close_open_dma_streams_locked(stm32h7_spi_port *port)
-{
-  if (port->duplex_tx_map.v != 0u)
-    {
-      (void)os_dma_mapping_release(port->duplex_tx_map);
-      port->duplex_tx_map = OS_DMA_MAPPING_NONE;
-    }
-
-  if (port->tx_stream_open)
-    {
-      os_dma_stream_close(&port->tx_dma_stream);
-      port->tx_stream_open = false;
-    }
-
-  if (port->rx_stream_open)
-    {
-      os_dma_stream_close(&port->rx_dma_stream);
-      port->rx_stream_open = false;
-    }
-}
-
-static os_result launch_next_dma_step_locked(stm32h7_spi_port *port)
-{
-  SPI_TypeDef *spix = port->hal.Instance;
-  uint32_t step = 0u;
-  uintptr_t rx_bus_addr;
-  uintptr_t tx_bus_addr;
-  bool rx_inc;
-  bool tx_inc;
-  os_result res;
-
-  if (port->rx_stream_open)
-    {
-      memset(&port->rx_dma_seg, 0, sizeof(port->rx_dma_seg));
-      res = os_dma_stream_next(&port->rx_dma_stream, &port->rx_dma_seg);
-      if (res.code != OS_OK)
-        {
-          return res;
-        }
-      step = port->rx_dma_seg.length;
-      rx_bus_addr = port->rx_dma_seg.bus_addr;
-      rx_inc = true;
-
-      if (port->tx_buf != NULL)
-        {
-          memset(&port->tx_dma_seg, 0, sizeof(port->tx_dma_seg));
-          res = os_dma_prepare_tx(
-              (uint8_t)port->hw_cfg->tx_dma->master_id,
-              port->tx_buf + port->xfer_done,
-              step,
-              1u,
-              true,
-              &port->duplex_tx_map);
-          if (res.code != OS_OK)
-            {
-              return res;
-            }
-          res = os_dma_mapping_get_info(port->duplex_tx_map, &port->tx_dma_seg);
-          if (res.code != OS_OK)
-            {
-              (void)os_dma_mapping_release(port->duplex_tx_map);
-              port->duplex_tx_map = OS_DMA_MAPPING_NONE;
-              return res;
-            }
-          tx_bus_addr = port->tx_dma_seg.bus_addr;
-          tx_inc = true;
-        }
-      else
-        {
-          g_spi_dma_dummy[port->slot_index].tx_fill[0] = 0xFFu;
-          tx_bus_addr =
-              (uintptr_t)&g_spi_dma_dummy[port->slot_index].tx_fill[0];
-          tx_inc = false;
-        }
-    }
-  else
-    {
-      memset(&port->tx_dma_seg, 0, sizeof(port->tx_dma_seg));
-      res = os_dma_stream_next(&port->tx_dma_stream, &port->tx_dma_seg);
-      if (res.code != OS_OK)
-        {
-          return res;
-        }
-      step = port->tx_dma_seg.length;
-      tx_bus_addr = port->tx_dma_seg.bus_addr;
-      tx_inc = true;
-      rx_bus_addr = (uintptr_t)&g_spi_dma_dummy[port->slot_index].rx_sink[0];
-      rx_inc = false;
-    }
-
-  if (step == 0u)
-    {
-      return SPI_HW_RES(OS_IO_ERROR);
-    }
-
-  port->step_len = step;
-  port->rx_dma_done = false;
-  port->tx_dma_done = false;
-
-  /* RM0468 §52.4.12 exact order: SPE=0 -> RXDMAEN & RX stream -> TX stream &
-   * TXDMAEN -> TSIZE -> SPE=1 -> CSTART=1.
-   */
-  LL_SPI_Disable(spix);
-  LL_SPI_DisableDMAReq_TX(spix);
-  LL_SPI_DisableDMAReq_RX(spix);
-  disable_all_spi_irqs(spix);
-  clear_all_spi_flags(spix);
-
-  LL_SPI_EnableDMAReq_RX(spix);
-  res = stm32h7_dma_start_oneshot(
-      &port->rx_dma_tok,
-      false,
-      rx_inc,
-      (uintptr_t)LL_SPI_DMA_GetRxRegAddr(spix),
-      rx_bus_addr,
-      step,
-      &port->rx_dma_listener);
-  if (res.code != OS_OK)
-    {
-      LL_SPI_DisableDMAReq_RX(spix);
-      return res;
-    }
-
-  res = stm32h7_dma_start_oneshot(
-      &port->tx_dma_tok,
-      true,
-      tx_inc,
-      (uintptr_t)LL_SPI_DMA_GetTxRegAddr(spix),
-      tx_bus_addr,
-      step,
-      &port->tx_dma_listener);
-  if (res.code != OS_OK)
-    {
-      (void)stm32h7_dma_stop_sync(&port->rx_dma_tok, step);
-      LL_SPI_DisableDMAReq_RX(spix);
-      return res;
-    }
-
-  LL_SPI_EnableDMAReq_TX(spix);
-  LL_SPI_SetTransferSize(spix, step);
-  LL_SPI_Enable(spix);
-  LL_SPI_StartMasterTransfer(spix);
-  return OS_RESULT_OK;
-}
-
 static void handle_dma_step_progress(stm32h7_spi_port *port,
                                      bool is_rx,
                                      uint32_t events)
@@ -301,7 +136,7 @@ static void handle_dma_step_progress(stm32h7_spi_port *port,
   irqstate_t flags;
 
   flags = spin_lock_irqsave(&port->lock);
-  if (!port->xfer_active || !port->use_dma)
+  if (!port->xfer_active || !port->active_is_dma)
     {
       spin_unlock_irqrestore(&port->lock, flags);
       return;
@@ -309,14 +144,16 @@ static void handle_dma_step_progress(stm32h7_spi_port *port,
 
   if ((events & STM32H7_DMA_EV_ERROR) != 0u)
     {
+      disable_all_spi_irqs(spix);
       LL_SPI_DisableDMAReq_TX(spix);
       LL_SPI_DisableDMAReq_RX(spix);
       (void)stm32h7_dma_stop_sync(&port->tx_dma_tok, port->step_len);
       (void)stm32h7_dma_stop_sync(&port->rx_dma_tok, port->step_len);
       LL_SPI_Disable(spix);
       clear_all_spi_flags(spix);
-      close_open_dma_streams_locked(port);
       port->xfer_active = false;
+      port->active_is_dma = false;
+      port->dma_waiting_eot = false;
       finish_status = SPI_HW_RES(OS_IO_ERROR);
       notify_bus = true;
       spin_unlock_irqrestore(&port->lock, flags);
@@ -351,59 +188,35 @@ static void handle_dma_step_progress(stm32h7_spi_port *port,
 
   LL_SPI_DisableDMAReq_TX(spix);
   LL_SPI_DisableDMAReq_RX(spix);
-  LL_SPI_Disable(spix);
-  clear_all_spi_flags(spix);
 
-  if (port->duplex_tx_map.v != 0u)
+  /* RM0468 §52.4.9 / §52.4.12 & ST HAL SPI_DMATransmitReceiveCplt:
+   * Wait for SPI_SR_EOT before clearing SPE or deasserting CS so the final
+   * SCK trailing edge completes cleanly in CPHA=0 modes.
+   */
+  if (LL_SPI_IsActiveFlag_EOT(spix))
     {
-      finish_status = os_dma_mapping_complete(
-          port->duplex_tx_map, port->step_len, true);
-      (void)os_dma_mapping_release(port->duplex_tx_map);
-      port->duplex_tx_map = OS_DMA_MAPPING_NONE;
-    }
-  else if (port->tx_stream_open)
-    {
-      finish_status = os_dma_stream_complete_step(
-          &port->tx_dma_stream, port->step_len, true);
-    }
-
-  if (finish_status.code == OS_OK && port->rx_stream_open)
-    {
-      finish_status = os_dma_stream_complete_step(
-          &port->rx_dma_stream, port->step_len, true);
-    }
-
-  port->xfer_done += port->step_len;
-
-  if (finish_status.code != OS_OK)
-    {
-      close_open_dma_streams_locked(port);
+      disable_all_spi_irqs(spix);
+      LL_SPI_Disable(spix);
+      clear_all_spi_flags(spix);
       port->xfer_active = false;
+      port->active_is_dma = false;
+      port->dma_waiting_eot = false;
       notify_bus = true;
-    }
-  else if (port->xfer_done < port->xfer_len)
-    {
-      finish_status = launch_next_dma_step_locked(port);
-      if (finish_status.code != OS_OK)
-        {
-          close_open_dma_streams_locked(port);
-          port->xfer_active = false;
-          notify_bus = true;
-        }
     }
   else
     {
-      close_open_dma_streams_locked(port);
-      port->xfer_active = false;
-      finish_status = OS_RESULT_OK;
-      notify_bus = true;
+      port->dma_waiting_eot = true;
+      LL_SPI_EnableIT_EOT(spix);
+      LL_SPI_EnableIT_OVR(spix);
+      LL_SPI_EnableIT_UDR(spix);
+      LL_SPI_EnableIT_FRE(spix);
+      LL_SPI_EnableIT_MODF(spix);
     }
-
   spin_unlock_irqrestore(&port->lock, flags);
 
   if (notify_bus && port->family_bus != NULL)
     {
-      os_spi_backend_transfer_done(port->family_bus, finish_status);
+      os_spi_backend_transfer_done(port->family_bus, OS_RESULT_OK);
     }
 }
 
@@ -468,13 +281,68 @@ static void stm32h7_spi_irq_handler(os_irq_listener *self)
   irqstate_t flags;
 
   flags = spin_lock_irqsave(&port->lock);
-  if (!port->xfer_active || port->use_dma)
+  if (!port->xfer_active)
     {
       disable_all_spi_irqs(spix);
       clear_all_spi_flags(spix);
       spin_unlock_irqrestore(&port->lock, flags);
       return;
     }
+
+#ifdef CONFIG_OS_DMA
+  if (port->active_is_dma)
+    {
+      if (LL_SPI_IsActiveFlag_OVR(spix) ||
+          LL_SPI_IsActiveFlag_UDR(spix) ||
+          LL_SPI_IsActiveFlag_FRE(spix) ||
+          LL_SPI_IsActiveFlag_MODF(spix))
+        {
+          disable_all_spi_irqs(spix);
+          LL_SPI_DisableDMAReq_TX(spix);
+          LL_SPI_DisableDMAReq_RX(spix);
+          (void)stm32h7_dma_stop_sync(&port->tx_dma_tok, port->step_len);
+          (void)stm32h7_dma_stop_sync(&port->rx_dma_tok, port->step_len);
+          LL_SPI_Disable(spix);
+          clear_all_spi_flags(spix);
+          port->xfer_active = false;
+          port->active_is_dma = false;
+          port->dma_waiting_eot = false;
+          finish_status = SPI_HW_RES(OS_IO_ERROR);
+          notify_bus = true;
+        }
+      else if (port->dma_waiting_eot && LL_SPI_IsActiveFlag_EOT(spix))
+        {
+          disable_all_spi_irqs(spix);
+          LL_SPI_Disable(spix);
+          clear_all_spi_flags(spix);
+          port->xfer_active = false;
+          port->active_is_dma = false;
+          port->dma_waiting_eot = false;
+          finish_status = OS_RESULT_OK;
+          notify_bus = true;
+        }
+      else
+        {
+          LL_SPI_DisableIT_RXP(spix);
+          LL_SPI_DisableIT_TXP(spix);
+          LL_SPI_DisableIT_DXP(spix);
+          LL_SPI_DisableIT_TXTF(spix);
+          if (!port->dma_waiting_eot)
+            {
+              LL_SPI_DisableIT_EOT(spix);
+            }
+          LL_SPI_ClearFlag_TXTF(spix);
+          LL_SPI_ClearFlag_SUSP(spix);
+        }
+
+      spin_unlock_irqrestore(&port->lock, flags);
+      if (notify_bus && port->family_bus != NULL)
+        {
+          os_spi_backend_transfer_done(port->family_bus, finish_status);
+        }
+      return;
+    }
+#endif
 
   if (LL_SPI_IsActiveFlag_OVR(spix) ||
       LL_SPI_IsActiveFlag_UDR(spix) ||
@@ -630,7 +498,7 @@ static os_result stm32h7_spi_configure(os_spi_backend *hw,
   clear_all_spi_flags(port->hal.Instance);
 
 #ifdef CONFIG_OS_DMA
-  if (port->use_dma)
+  if (fam_cfg != NULL && fam_cfg->dma.use_tx_dma && fam_cfg->dma.use_rx_dma)
     {
       os_result res = os_device_dma_token(port->dev, 0u, &port->rx_dma_tok);
       if (res.code != OS_OK)
@@ -676,10 +544,10 @@ static os_result stm32h7_spi_set_cs(os_spi_backend *hw,
       port_index, line, (active == active_high));
 }
 
-static os_result stm32h7_spi_transfer_start(os_spi_backend *hw,
-                                            const uint8_t *tx_buf,
-                                            uint8_t *rx_buf,
-                                            uint32_t len)
+static os_result stm32h7_spi_xfer_cpu(os_spi_backend *hw,
+                                      const uint8_t *tx_buf,
+                                      uint8_t *rx_buf,
+                                      uint32_t len)
 {
   stm32h7_spi_port *port = OS_CONTAINER_OF(hw, stm32h7_spi_port, backend);
   irqstate_t flags;
@@ -688,99 +556,6 @@ static os_result stm32h7_spi_transfer_start(os_spi_backend *hw,
     {
       return SPI_HW_RES(OS_INVALID_ARGUMENT);
     }
-
-#ifdef CONFIG_OS_DMA
-  if (port->use_dma)
-    {
-      os_dma_stream rx_stream;
-      os_dma_stream tx_stream;
-      bool have_rx = (rx_buf != NULL);
-      bool have_tx = (tx_buf != NULL);
-      os_result res;
-
-      memset(&rx_stream, 0, sizeof(rx_stream));
-      memset(&tx_stream, 0, sizeof(tx_stream));
-
-      if (have_rx)
-        {
-          uint32_t max_rx_step = STM32H7_SPI_MAX_TSIZE;
-          if (have_tx)
-            {
-              uint32_t tx_blk = os_dma_max_bounce_block(
-                  (uint8_t)port->hw_cfg->tx_dma->master_id);
-              if (tx_blk > 0u && tx_blk < max_rx_step)
-                {
-                  max_rx_step = tx_blk;
-                }
-            }
-          res = os_dma_stream_init_rx(
-              &rx_stream,
-              (uint8_t)port->hw_cfg->rx_dma->master_id,
-              rx_buf,
-              len,
-              1u,
-              max_rx_step,
-              true);
-          if (res.code != OS_OK)
-            {
-              return res;
-            }
-        }
-      else
-        {
-          res = os_dma_stream_init_tx(
-              &tx_stream,
-              (uint8_t)port->hw_cfg->tx_dma->master_id,
-              tx_buf,
-              len,
-              1u,
-              STM32H7_SPI_MAX_TSIZE,
-              true);
-          if (res.code != OS_OK)
-            {
-              return res;
-            }
-        }
-
-      flags = spin_lock_irqsave(&port->lock);
-      if (port->xfer_active)
-        {
-          spin_unlock_irqrestore(&port->lock, flags);
-          if (!have_rx && have_tx)
-            {
-              os_dma_stream_close(&tx_stream);
-            }
-          if (have_rx)
-            {
-              os_dma_stream_close(&rx_stream);
-            }
-          return SPI_HW_RES(OS_BUSY);
-        }
-
-      port->tx_buf = tx_buf;
-      port->rx_buf = rx_buf;
-      port->xfer_len = len;
-      port->xfer_done = 0u;
-      port->rx_dma_stream = rx_stream;
-      port->tx_dma_stream = tx_stream;
-      port->duplex_tx_map = OS_DMA_MAPPING_NONE;
-      port->rx_stream_open = have_rx;
-      port->tx_stream_open = (!have_rx && have_tx);
-      port->xfer_active = true;
-
-      res = launch_next_dma_step_locked(port);
-      if (res.code != OS_OK)
-        {
-          close_open_dma_streams_locked(port);
-          port->xfer_active = false;
-          spin_unlock_irqrestore(&port->lock, flags);
-          return res;
-        }
-
-      spin_unlock_irqrestore(&port->lock, flags);
-      return OS_RESULT_OK;
-    }
-#endif /* CONFIG_OS_DMA */
 
   flags = spin_lock_irqsave(&port->lock);
   if (port->xfer_active)
@@ -795,6 +570,7 @@ static os_result stm32h7_spi_transfer_start(os_spi_backend *hw,
   port->xfer_done = 0u;
   port->irq_tx_idx = 0u;
   port->irq_rx_idx = 0u;
+  port->active_is_dma = false;
   port->xfer_active = true;
 
   start_next_irq_chunk_locked(port);
@@ -802,7 +578,97 @@ static os_result stm32h7_spi_transfer_start(os_spi_backend *hw,
   return OS_RESULT_OK;
 }
 
-static void stm32h7_spi_transfer_stop(os_spi_backend *hw)
+#ifdef CONFIG_OS_DMA
+static os_result stm32h7_spi_xfer_dma(os_spi_backend *hw,
+                                      uintptr_t tx_dma_addr,
+                                      bool tx_inc,
+                                      uintptr_t rx_dma_addr,
+                                      bool rx_inc,
+                                      uint32_t len,
+                                      bool is_last_chunk)
+{
+  stm32h7_spi_port *port = OS_CONTAINER_OF(hw, stm32h7_spi_port, backend);
+  SPI_TypeDef *spix = port->hal.Instance;
+  irqstate_t flags;
+  os_result res;
+
+  (void)is_last_chunk;
+
+  if (!port->configured || len == 0u || len > STM32H7_SPI_MAX_TSIZE ||
+      tx_dma_addr == 0u || rx_dma_addr == 0u)
+    {
+      return SPI_HW_RES(OS_INVALID_ARGUMENT);
+    }
+
+  flags = spin_lock_irqsave(&port->lock);
+  if (port->xfer_active)
+    {
+      spin_unlock_irqrestore(&port->lock, flags);
+      return SPI_HW_RES(OS_BUSY);
+    }
+
+  port->step_len = len;
+  port->rx_dma_done = false;
+  port->tx_dma_done = false;
+  port->dma_waiting_eot = false;
+
+  /* RM0468 §52.4.12 exact order: SPE=0 -> RXDMAEN & RX stream -> TX stream &
+   * TXDMAEN -> TSIZE -> SPE=1 -> CSTART=1.
+   */
+  LL_SPI_Disable(spix);
+  LL_SPI_DisableDMAReq_TX(spix);
+  LL_SPI_DisableDMAReq_RX(spix);
+  disable_all_spi_irqs(spix);
+  clear_all_spi_flags(spix);
+
+  LL_SPI_EnableDMAReq_RX(spix);
+  res = stm32h7_dma_start_oneshot(
+      &port->rx_dma_tok,
+      false,
+      rx_inc,
+      (uintptr_t)LL_SPI_DMA_GetRxRegAddr(spix),
+      rx_dma_addr,
+      len,
+      &port->rx_dma_listener);
+  if (res.code != OS_OK)
+    {
+      LL_SPI_DisableDMAReq_RX(spix);
+      spin_unlock_irqrestore(&port->lock, flags);
+      return res;
+    }
+
+  res = stm32h7_dma_start_oneshot(
+      &port->tx_dma_tok,
+      true,
+      tx_inc,
+      (uintptr_t)LL_SPI_DMA_GetTxRegAddr(spix),
+      tx_dma_addr,
+      len,
+      &port->tx_dma_listener);
+  if (res.code != OS_OK)
+    {
+      (void)stm32h7_dma_stop_sync(&port->rx_dma_tok, len);
+      LL_SPI_DisableDMAReq_RX(spix);
+      spin_unlock_irqrestore(&port->lock, flags);
+      return res;
+    }
+
+  port->active_is_dma = true;
+  port->xfer_active = true;
+  LL_SPI_EnableIT_OVR(spix);
+  LL_SPI_EnableIT_UDR(spix);
+  LL_SPI_EnableIT_FRE(spix);
+  LL_SPI_EnableIT_MODF(spix);
+  LL_SPI_EnableDMAReq_TX(spix);
+  LL_SPI_SetTransferSize(spix, len);
+  LL_SPI_Enable(spix);
+  LL_SPI_StartMasterTransfer(spix);
+  spin_unlock_irqrestore(&port->lock, flags);
+  return OS_RESULT_OK;
+}
+#endif /* CONFIG_OS_DMA */
+
+static void stm32h7_spi_abort(os_spi_backend *hw)
 {
   stm32h7_spi_port *port = OS_CONTAINER_OF(hw, stm32h7_spi_port, backend);
   SPI_TypeDef *spix = port->hal.Instance;
@@ -817,18 +683,19 @@ static void stm32h7_spi_transfer_stop(os_spi_backend *hw)
 
   disable_all_spi_irqs(spix);
 #ifdef CONFIG_OS_DMA
-  if (port->use_dma)
+  if (port->active_is_dma)
     {
       LL_SPI_DisableDMAReq_TX(spix);
       LL_SPI_DisableDMAReq_RX(spix);
       (void)stm32h7_dma_stop_sync(&port->tx_dma_tok, port->step_len);
       (void)stm32h7_dma_stop_sync(&port->rx_dma_tok, port->step_len);
-      close_open_dma_streams_locked(port);
+      port->dma_waiting_eot = false;
     }
 #endif
   LL_SPI_Disable(spix);
   clear_all_spi_flags(spix);
   port->xfer_active = false;
+  port->active_is_dma = false;
   spin_unlock_irqrestore(&port->lock, flags);
 }
 
@@ -836,7 +703,7 @@ static os_result stm32h7_spi_shutdown(os_spi_backend *hw)
 {
   stm32h7_spi_port *port = OS_CONTAINER_OF(hw, stm32h7_spi_port, backend);
 
-  stm32h7_spi_transfer_stop(hw);
+  stm32h7_spi_abort(hw);
   if (port->configured)
     {
       (void)HAL_SPI_DeInit(&port->hal);
@@ -848,11 +715,16 @@ static os_result stm32h7_spi_shutdown(os_spi_backend *hw)
 
 static const os_spi_backend_ops g_stm32h7_spi_ops =
 {
-  .configure      = stm32h7_spi_configure,
-  .set_cs         = stm32h7_spi_set_cs,
-  .transfer_start = stm32h7_spi_transfer_start,
-  .transfer_stop  = stm32h7_spi_transfer_stop,
-  .shutdown       = stm32h7_spi_shutdown
+  .configure = stm32h7_spi_configure,
+  .set_cs    = stm32h7_spi_set_cs,
+  .xfer_cpu  = stm32h7_spi_xfer_cpu,
+#ifdef CONFIG_OS_DMA
+  .xfer_dma  = stm32h7_spi_xfer_dma,
+#else
+  .xfer_dma  = NULL,
+#endif
+  .abort     = stm32h7_spi_abort,
+  .shutdown  = stm32h7_spi_shutdown
 };
 
 static os_result stm32h7_spi_probe(
@@ -860,7 +732,6 @@ static os_result stm32h7_spi_probe(
     const struct stm32h7_spi_driver_config *cfg)
 {
   const os_spi_family_config_t *fam_cfg;
-  os_spi_slave_config init_slave;
   stm32h7_spi_port *port = NULL;
   os_result res;
   uint32_t i;
@@ -885,17 +756,9 @@ static os_result stm32h7_spi_probe(
           port = &g_spi_ports[i];
           break;
         }
-    }
-
-  if (port == NULL)
-    {
-      for (i = 0u; i < STM32H7_MAX_SPI_PORTS; i++)
+      if (!g_spi_ports[i].in_use && port == NULL)
         {
-          if (!g_spi_ports[i].in_use)
-            {
-              port = &g_spi_ports[i];
-              break;
-            }
+          port = &g_spi_ports[i];
         }
     }
 
@@ -905,36 +768,27 @@ static os_result stm32h7_spi_probe(
     }
 
   memset(port, 0, sizeof(*port));
-  for (i = 0u; i < STM32H7_MAX_SPI_PORTS; i++)
-    {
-      if (&g_spi_ports[i] == port)
-        {
-          port->slot_index = i;
-          break;
-        }
-    }
-
-  port->in_use = true;
-  port->dev = dev;
-  port->hw_cfg = cfg;
-  port->backend.ops = &g_stm32h7_spi_ops;
+  port->in_use              = true;
+  port->dev                 = dev;
+  port->hw_cfg              = cfg;
+  port->hal.Instance        = cfg->instance;
+  port->backend.ops         = &g_stm32h7_spi_ops;
   port->irq_listener.on_irq = stm32h7_spi_irq_handler;
   spin_lock_init(&port->lock);
 
 #ifdef CONFIG_OS_DMA
   port->rx_dma_listener.on_dma_event = on_spi_rx_dma_event;
   port->tx_dma_listener.on_dma_event = on_spi_tx_dma_event;
-  if (fam_cfg->use_dma)
+  if (fam_cfg->dma.use_tx_dma && fam_cfg->dma.use_rx_dma)
     {
       if (cfg->rx_dma == NULL || cfg->tx_dma == NULL)
         {
           memset(port, 0, sizeof(*port));
           return SPI_HW_RES(OS_CONFIG_CONFLICT);
         }
-      port->use_dma = true;
     }
 #else
-  if (fam_cfg->use_dma)
+  if (fam_cfg->dma.use_tx_dma || fam_cfg->dma.use_rx_dma)
     {
       memset(port, 0, sizeof(*port));
       return SPI_HW_RES(OS_UNSUPPORTED);
@@ -948,26 +802,10 @@ static os_result stm32h7_spi_probe(
       return res;
     }
 
-  memset(&init_slave, 0, sizeof(init_slave));
-  init_slave.cs_id = OS_SPI_CS_NONE;
-  init_slave.max_hz = fam_cfg->max_hz;
-  init_slave.mode = OS_SPI_MODE_0;
-  init_slave.bits_per_word = 8u;
-  init_slave.lsb_first = false;
-
-  res = stm32h7_spi_configure(&port->backend, &init_slave, NULL);
-  if (res.code != OS_OK)
-    {
-      /* H9: roll back IRQ attach on probe failure */
-      stm32h7_irq_detach(cfg->irqn);
-      memset(port, 0, sizeof(*port));
-      return res;
-    }
-
   port->family_bus = os_spi_backend_register(dev, &port->backend);
   if (port->family_bus == NULL)
     {
-      (void)HAL_SPI_DeInit(&port->hal);
+      /* H9: roll back IRQ attach on probe failure */
       stm32h7_irq_detach(cfg->irqn);
       memset(port, 0, sizeof(*port));
       return SPI_HW_RES(OS_CONFIG_CONFLICT);

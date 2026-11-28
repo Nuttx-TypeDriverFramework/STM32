@@ -16,8 +16,8 @@
 #    define _STM32H7_SAVED_FAR
 #    undef FAR
 #  endif
-#  include "stm32h7xx_hal.h"
-#  include "stm32h7xx_ll_bus.h"
+#  include <stm32h7xx_hal.h>
+#  include <stm32h7xx_ll_bus.h>
 #  ifdef _STM32H7_SAVED_FAR
 #    define FAR
 #    undef _STM32H7_SAVED_FAR
@@ -92,6 +92,7 @@ const uint8_t *stm32h7_stage0_dtb_blob(uint32_t *out_max_bytes,
                                        uint32_t *out_boot_flags);
 
 os_result stm32h7_memory_initialize(const os_platform_boot_desc *boot_desc);
+os_result stm32h7_memory_refresh_live_policy(void);
 
 #ifdef __cplusplus
 }

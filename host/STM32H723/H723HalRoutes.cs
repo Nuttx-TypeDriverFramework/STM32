@@ -24,6 +24,17 @@ internal static class H723HalRoutes
     internal const uint Lpuart1Base = 0x58000C00u;
     internal const int Lpuart1Irq = 142;
 
+    internal static readonly IReadOnlyDictionary<string, (uint Id, uint RegisterBase, int Irq, int? Rx, int? Tx, string BusGroupMacro, ulong BusGroupVal, string BusPeriphMacro, ulong BusPeriphVal, string PeriphClkMacro, ulong PeriphClkVal)> Spis =
+        new Dictionary<string, (uint, uint, int, int?, int?, string, ulong, string, ulong, string, ulong)>(StringComparer.Ordinal)
+        {
+            ["SPI1"] = (1u, 0x40013000u, 35, 37, 38, "STM32H7_LL_BUS_APB2_GRP1", 7UL, "LL_APB2_GRP1_PERIPH_SPI1", 4096UL, "RCC_PERIPHCLK_SPI1", 4096UL),
+            ["SPI2"] = (2u, 0x40003800u, 36, 39, 40, "STM32H7_LL_BUS_APB1_GRP1", 5UL, "LL_APB1_GRP1_PERIPH_SPI2", 16384UL, "RCC_PERIPHCLK_SPI2", 4096UL),
+            ["SPI3"] = (3u, 0x40003C00u, 51, 61, 62, "STM32H7_LL_BUS_APB1_GRP1", 5UL, "LL_APB1_GRP1_PERIPH_SPI3", 32768UL, "RCC_PERIPHCLK_SPI3", 4096UL),
+            ["SPI4"] = (4u, 0x40013400u, 84, 83, 84, "STM32H7_LL_BUS_APB2_GRP1", 7UL, "LL_APB2_GRP1_PERIPH_SPI4", 8192UL, "RCC_PERIPHCLK_SPI4", 8192UL),
+            ["SPI5"] = (5u, 0x40015000u, 85, 85, 86, "STM32H7_LL_BUS_APB2_GRP1", 7UL, "LL_APB2_GRP1_PERIPH_SPI5", 1048576UL, "RCC_PERIPHCLK_SPI5", 8192UL),
+            ["SPI6"] = (6u, 0x58001400u, 86, null, null, "STM32H7_LL_BUS_APB4_GRP1", 9UL, "LL_APB4_GRP1_PERIPH_SPI6", 32UL, "RCC_PERIPHCLK_SPI6", 16384UL),
+        };
+
     internal static readonly int[][] DmaStreamIrqs =
     [
         [11, 12, 13, 14, 15, 16, 17, 47],

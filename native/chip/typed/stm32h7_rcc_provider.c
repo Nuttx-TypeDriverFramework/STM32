@@ -1,5 +1,7 @@
 /* Chip-wide shared STM32H7 HAL-First RCC peripheral & core clock provider */
 #include <nuttx/config.h>
+#include <nuttx/irq.h>
+#include <nuttx/spinlock.h>
 #include <nuttx/typed/provider.h>
 #include <arch/chip/stm32h7_rcc.h>
 #ifdef CONFIG_OS_UART
@@ -10,42 +12,128 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define RCC_RESULT(c) ((os_result){ (c), OS_DOMAIN_PLATFORM, 0u, 0u })
+#define RCC_RESULT(c)          ((os_result){ (c), OS_DOMAIN_PLATFORM, 0u, 0u })
+#define STM32H7_MAX_BUS_GROUPS 10u
+
+static spinlock_t g_rcc_lock = SP_UNLOCKED;
+static uint8_t g_rcc_refcount[STM32H7_MAX_BUS_GROUPS][32u];
 
 static os_result rcc_enable(const struct stm32h7_rcc_config *hw)
 {
-  if (hw == NULL)
+  uint32_t enable_mask = 0u;
+  irqstate_t flags;
+  uint32_t bit;
+
+  if (hw == NULL ||
+      hw->bus_group < STM32H7_LL_BUS_AHB1_GRP1 ||
+      hw->bus_group >= STM32H7_MAX_BUS_GROUPS ||
+      hw->ll_bus_periph == 0u)
     {
       return RCC_RESULT(OS_INVALID_ARGUMENT);
     }
 
-  if (!stm32h7_ll_bus_clock_control((uint8_t)hw->bus_group, hw->ll_bus_periph,
+  flags = spin_lock_irqsave(&g_rcc_lock);
+  for (bit = 0u; bit < 32u; bit++)
+    {
+      if ((hw->ll_bus_periph & (UINT32_C(1) << bit)) == 0u)
+        {
+          continue;
+        }
+
+      if (g_rcc_refcount[hw->bus_group][bit] == UINT8_MAX)
+        {
+          spin_unlock_irqrestore(&g_rcc_lock, flags);
+          return RCC_RESULT(OS_BUSY);
+        }
+    }
+
+  for (bit = 0u; bit < 32u; bit++)
+    {
+      uint32_t mask = UINT32_C(1) << bit;
+      if ((hw->ll_bus_periph & mask) == 0u)
+        {
+          continue;
+        }
+
+      if (g_rcc_refcount[hw->bus_group][bit] == 0u)
+        {
+          enable_mask |= mask;
+        }
+
+      g_rcc_refcount[hw->bus_group][bit]++;
+    }
+
+  if (enable_mask != 0u &&
+      !stm32h7_ll_bus_clock_control((uint8_t)hw->bus_group, enable_mask,
                                     true, false))
     {
+      for (bit = 0u; bit < 32u; bit++)
+        {
+          if ((hw->ll_bus_periph & (UINT32_C(1) << bit)) != 0u)
+            {
+              g_rcc_refcount[hw->bus_group][bit]--;
+            }
+        }
+      spin_unlock_irqrestore(&g_rcc_lock, flags);
       return RCC_RESULT(OS_INVALID_ARGUMENT);
     }
 
+  spin_unlock_irqrestore(&g_rcc_lock, flags);
   return OS_RESULT_OK;
 }
 
 static os_result rcc_disable(const struct stm32h7_rcc_config *hw)
 {
-  if (hw == NULL)
+  uint32_t disable_mask = 0u;
+  irqstate_t flags;
+  uint32_t bit;
+
+  if (hw == NULL ||
+      hw->bus_group < STM32H7_LL_BUS_AHB1_GRP1 ||
+      hw->bus_group >= STM32H7_MAX_BUS_GROUPS ||
+      hw->ll_bus_periph == 0u)
     {
       return RCC_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  flags = spin_lock_irqsave(&g_rcc_lock);
+  for (bit = 0u; bit < 32u; bit++)
+    {
+      uint32_t mask = UINT32_C(1) << bit;
+      if ((hw->ll_bus_periph & mask) == 0u)
+        {
+          continue;
+        }
+
+      if (g_rcc_refcount[hw->bus_group][bit] > 0u)
+        {
+          g_rcc_refcount[hw->bus_group][bit]--;
+          if (g_rcc_refcount[hw->bus_group][bit] == 0u)
+            {
+              disable_mask |= mask;
+            }
+        }
+    }
+
+  if (disable_mask == 0u)
+    {
+      spin_unlock_irqrestore(&g_rcc_lock, flags);
+      return OS_RESULT_OK;
     }
 
 #ifdef CONFIG_OS_UART
   /* Retire early polling console cleanly BEFORE gating off its APB bus clock */
-  stm32h7_early_uart_release_bus_clock((uint8_t)hw->bus_group, hw->ll_bus_periph);
+  stm32h7_early_uart_release_bus_clock((uint8_t)hw->bus_group, disable_mask);
 #endif
 
-  if (!stm32h7_ll_bus_clock_control((uint8_t)hw->bus_group, hw->ll_bus_periph,
+  if (!stm32h7_ll_bus_clock_control((uint8_t)hw->bus_group, disable_mask,
                                     false, false))
     {
+      spin_unlock_irqrestore(&g_rcc_lock, flags);
       return RCC_RESULT(OS_INVALID_ARGUMENT);
     }
 
+  spin_unlock_irqrestore(&g_rcc_lock, flags);
   return OS_RESULT_OK;
 }
 

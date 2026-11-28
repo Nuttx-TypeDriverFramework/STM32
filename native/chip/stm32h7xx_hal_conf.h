@@ -39,14 +39,14 @@ extern uint32_t g_stm32h7_hse_hz;
 #define USE_HAL_UART_REGISTER_CALLBACKS 0U
 #define USE_HAL_SPI_REGISTER_CALLBACKS  0U
 
-#include "stm32h7xx_hal_flash.h"
-#include "stm32h7xx_hal_pwr.h"
-#include "stm32h7xx_hal_rcc.h"
-#include "stm32h7xx_hal_gpio.h"
-#include "stm32h7xx_hal_cortex.h"
-#include "stm32h7xx_hal_dma.h"
-#include "stm32h7xx_hal_uart.h"
-#include "stm32h7xx_hal_spi.h"
+#include <stm32h7xx_hal_flash.h>
+#include <stm32h7xx_hal_pwr.h>
+#include <stm32h7xx_hal_rcc.h>
+#include <stm32h7xx_hal_gpio.h>
+#include <stm32h7xx_hal_cortex.h>
+#include <stm32h7xx_hal_dma.h>
+#include <stm32h7xx_hal_uart.h>
+#include <stm32h7xx_hal_spi.h>
 
 #define assert_param(expr) ((void)0U)
 

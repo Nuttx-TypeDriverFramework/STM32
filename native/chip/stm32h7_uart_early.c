@@ -10,8 +10,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "stm32h7_cmsis.h"
-#include "stm32h7xx_ll_usart.h"
+#include <stm32h7_cmsis.h>
+#include <stm32h7xx_ll_usart.h>
 
 enum early_uart_state
 {
@@ -91,10 +91,11 @@ void stm32h7_early_uart_init(const os_dtb_early_header *hdr)
   tx_entry.pin_mask   = 1u << pin_line;
   tx_entry.port_index = port_index;
   tx_entry.pin_id     = (port_index << 4u) | pin_line;
-  tx_entry.mode       = pin_elec & 0xFFu;
-  tx_entry.pull       = (pin_elec >> 8) & 0xFFu;
-  tx_entry.speed      = (pin_elec >> 16) & 0xFFu;
-  tx_entry.alternate  = pin_af;
+  tx_entry.mode          = pin_elec & 0xFFu;
+  tx_entry.pull          = (pin_elec >> 8) & 0xFFu;
+  tx_entry.speed         = (pin_elec >> 16) & 0xFFu;
+  tx_entry.alternate     = pin_af;
+  tx_entry.analog_switch = ((pin_elec >> 24) & 1u) != 0u;
 
   if (tx_entry.port == NULL ||
       stm32h7_gpio_claim_early_pin(&tx_entry).code != OS_OK)

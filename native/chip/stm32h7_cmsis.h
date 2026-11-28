@@ -14,10 +14,10 @@
 
 #ifdef FAR
 #  undef FAR
-#  include "stm32h7xx_hal.h"
+#  include <stm32h7xx_hal.h>
 #  define FAR
 #else
-#  include "stm32h7xx_hal.h"
+#  include <stm32h7xx_hal.h>
 #endif
 
 #endif /* __MODULES_ST_STM32H7_CHIP_CMSIS_H */

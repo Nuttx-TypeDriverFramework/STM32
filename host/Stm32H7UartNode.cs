@@ -74,12 +74,11 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
         UartPeripheral instance,
         ChipPin tx,
         ChipPin rx,
-        UartLineConfig line,
-        UartRxMode rxMode,
+        UartLineConfig? line = null,
+        UartRxMode? rxMode = null,
         bool useDma = false,
         ChipDmaStream? rxDma = null,
         ChipDmaStream? txDma = null,
-        string? rxMemoryDomain = null,
         UartClockSource? kernelSource = null,
         uint? expectedKernelHz = null,
         UartPinPull pinPull = UartPinPull.Up,
@@ -93,10 +92,9 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
         [CallerMemberName] string callerMember = "")
         : base(
             name,
-            line,
-            rxMode,
+            line ?? UartFamily.Line(115200),
+            rxMode ?? UartRx.Raw(),
             useDma,
-            useDma && string.IsNullOrWhiteSpace(rxMemoryDomain) ? "D2_SRAM1" : rxMemoryDomain,
             source,
             callerFile,
             callerMember)
@@ -125,8 +123,12 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
     }
 
     protected override IChip Chip => Part;
+    protected override uint? TxDmaMasterId => UseDma ? TxDma?.Controller.MasterId : null;
     protected override uint? RxDmaMasterId => UseDma ? RxDma?.Controller.MasterId : null;
-    protected override uint CacheLineBytes => Part.CacheLineBytes;
+    protected override ushort TxDmaAlignBytes => 1;
+    protected override ushort RxDmaAlignBytes => 1;
+    protected override uint TxDmaMaxStepBytes => 65535u;
+    protected override uint RxDmaMaxStepBytes => 65535u;
     public override DriverRef Driver => DriverRef;
 
     public byte[]? EarlyConsoleBlob
@@ -150,7 +152,10 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
             var (_, modeVal) = Stm32H7Providers.GpioModeIdent(alternateFunction: true, openDrain: PinDrive == UartPinDrive.OpenDrain);
             var (_, pullVal) = Stm32H7Providers.GpioPullIdent(MapPullKind(PinPull));
             var (_, speedVal) = Stm32H7Providers.GpioSpeedIdent((int)PinSpeed);
-            uint elecPacked = ((uint)modeVal & 0xFFu) | (((uint)pullVal & 0xFFu) << 8) | (((uint)speedVal & 0xFFu) << 16);
+            uint elecPacked = ((uint)modeVal & 0xFFu) |
+                              (((uint)pullVal & 0xFFu) << 8) |
+                              (((uint)speedVal & 0xFFu) << 16) |
+                              (Tx.IsAnalogSwitchPad ? (1u << 24) : 0u);
 
             byte[] blob = new byte[11 * 4];
             Span<byte> s = blob;
@@ -182,7 +187,13 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
                     new CField("ll_bus_periph", new CIdent(busPeriphMacro, LlBusHeader, busPeriphVal, CIntKind.U32)),
                     new CField("hal_periph_clk", new CIdent(periphClkMacro, HalHeader, periphClkVal, CIntKind.U64))
                 ]);
-            yield return new ResourceUse(Stm32H7Providers.Rcc, clockCfg, [new ResourceKey("clock", Instance.Name)]);
+            yield return new ResourceUse(
+                Stm32H7Providers.Rcc,
+                clockCfg,
+                [
+                    new ResourceKey("clock", Instance.Name),
+                    new ResourceKey("clock-gate", $"{busGroupVal}:0x{busPeriphVal:X}")
+                ]);
 
             var pinCfg = new CStruct(
                 Stm32H7Providers.Gpio.ConfigType,
@@ -197,7 +208,7 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
             yield return new ResourceUse(
                 Stm32H7Providers.Gpio,
                 pinCfg,
-                [new ResourceKey("pin", Tx.Name), new ResourceKey("pin", Rx.Name)]);
+                [new ResourceKey("pin", Tx.GpioName), new ResourceKey("pin", Rx.GpioName)]);
 
             var irqCfg = new CStruct(
                 Stm32H7Providers.Irq.ConfigType,
@@ -266,10 +277,10 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
         ArgumentNullException.ThrowIfNull(ctx);
         base.Validate(ctx);
 
-        if (Tx == Rx)
+        if (Tx.GpioName == Rx.GpioName)
         {
             ctx.Error(Source, "OSCFG_PIN_CONFLICT",
-                $"UART '{Name}' TX and RX cannot use the same pin '{Tx.Name}'.");
+                $"UART '{Name}' TX and RX cannot use the same GPIO line '{Tx.GpioName}'.");
         }
 
         bool afOk = true;
@@ -342,12 +353,18 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
         if (UseDma)
         {
             bool ValidStream(ChipDmaStream? s) => s is not null && (s.Controller == Part.DMA1 || s.Controller == Part.DMA2);
-            if (RxDma is null || !ValidStream(RxDma))
+            if (RxDma is null && TxDma is null)
             {
                 ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
-                    $"UART '{Name}' with UseDma=true requires a valid DMA1/DMA2 RX stream.");
+                    $"UART '{Name}' with UseDma=true requires at least one DMA1/DMA2 stream (rxDma and/or txDma).");
             }
-            else
+
+            if (RxDma is not null && !ValidStream(RxDma))
+            {
+                ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
+                    $"UART '{Name}' RX DMA stream must belong to DMA1 or DMA2.");
+            }
+            else if (RxDma is not null)
             {
                 try { _ = Instance.RxDmaRequestNumber; }
                 catch (InvalidDataException ex)
@@ -528,12 +545,11 @@ public static class Stm32H7Uart
         UartPeripheral instance,
         ChipPin tx,
         ChipPin rx,
-        UartLineConfig line,
-        UartRxMode rxMode,
+        UartLineConfig? line = null,
+        UartRxMode? rxMode = null,
         bool useDma = false,
         ChipDmaStream? rxDma = null,
         ChipDmaStream? txDma = null,
-        string? rxMemoryDomain = null,
         UartClockSource? kernelSource = null,
         uint? expectedKernelHz = null,
         UartPinPull pinPull = UartPinPull.Up,
@@ -556,7 +572,6 @@ public static class Stm32H7Uart
             useDma,
             rxDma,
             txDma,
-            rxMemoryDomain,
             kernelSource,
             expectedKernelHz,
             pinPull,
@@ -569,9 +584,9 @@ public static class Stm32H7Uart
 
     public static DriverSupport Support(
         uint maxDevices = 1,
-        uint rxBytes = 0,
         bool useDma = false,
+        uint? rxBytes = null,
         [CallerFilePath] string callerFile = "",
         [CallerMemberName] string callerMember = "") =>
-        UartFamily.Support(Stm32H7UartNode.DriverRef, maxDevices, rxBytes, useDma, callerFile, callerMember);
+        UartFamily.Support(Stm32H7UartNode.DriverRef, maxDevices, useDma, rxBytes, callerFile, callerMember);
 }

@@ -20,21 +20,31 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
 
     public override uint CpuHz => SystemHz / CpuDivider;
     public override uint HclkHz => CpuHz / AhbDivider;
+    public uint Pclk1Hz => HclkHz / Apb1Divider;
     public uint Pclk2Hz => HclkHz / Apb2Divider;
+    public uint Pclk3Hz => HclkHz / Apb3Divider;
+    public uint Pclk4Hz => HclkHz / Apb4Divider;
+    public uint Pll1Q => Math.Clamp((uint)((VcoHz + 199_999_999UL) / 200_000_000UL), 4u, 128u);
+    public uint Pll1QHz => SystemSource == SystemClockSource.Hsi ? 0u : (uint)(VcoHz / Pll1Q);
     private uint PllSourceHz => Pll1Source == Pll1ClockSource.HseCrystal ? HseCrystalHz : HsiHz;
-    private ulong VcoHz => (ulong)(PllSourceHz / Pll1M) * Pll1N;
+    private ulong VcoHz => Pll1M == 0 ? 0UL : (ulong)(PllSourceHz / Pll1M) * Pll1N;
     private uint SystemHz => SystemSource == SystemClockSource.Hsi ? HsiHz : (uint)(VcoHz / Pll1P);
 
     public override void Validate()
     {
         static bool CoreDivider(uint divider) => divider is 1 or 2 or 4 or 8 or 16 or 64 or 128 or 256 or 512;
-        if (!Enum.IsDefined(Pll1Source) || !Enum.IsDefined(SystemSource) ||
-            HseCrystalHz == 0 || Pll1M is < 1 or > 63 || Pll1N is < 4 or > 512 ||
-            Pll1P is < 1 or > 128 || (Pll1P != 1 && Pll1P % 2 != 0) ||
-            PllSourceHz % Pll1M != 0 || PllSourceHz / Pll1M is < 2_000_000 or >= 4_000_000 ||
-            VcoHz is < 192_000_000 or > 836_000_000 || VcoHz % Pll1P != 0 ||
-            VcoHz / Pll1P > 550_000_000)
-            throw new InvalidDataException("OSCFG_CLOCK: PLL1 requires a 2 to <4 MHz input, wide VCO, and legal H723 PLL1P output");
+        if (!Enum.IsDefined(Pll1Source) || !Enum.IsDefined(SystemSource))
+            throw new InvalidDataException("OSCFG_CLOCK: invalid H723 clock source enum");
+        if (SystemSource == SystemClockSource.Pll1P)
+        {
+            if ((Pll1Source == Pll1ClockSource.HseCrystal && HseCrystalHz == 0) ||
+                Pll1M is < 1 or > 63 || Pll1N is < 4 or > 512 ||
+                Pll1P is < 1 or > 128 || (Pll1P != 1 && Pll1P % 2 != 0) ||
+                PllSourceHz % Pll1M != 0 || PllSourceHz / Pll1M is < 2_000_000 or >= 4_000_000 ||
+                VcoHz is < 192_000_000 or > 836_000_000 || VcoHz % Pll1P != 0 ||
+                VcoHz / Pll1P > 550_000_000)
+                throw new InvalidDataException("OSCFG_CLOCK: PLL1 requires a 2 to <4 MHz input, wide VCO, and legal H723 PLL1P output");
+        }
         if (!CoreDivider(CpuDivider) || !CoreDivider(AhbDivider) || SystemHz % CpuDivider != 0 ||
             CpuHz % AhbDivider != 0 || HclkHz > 275_000_000)
             throw new InvalidDataException("OSCFG_CLOCK: invalid H723 CPU or AHB frequency/divider");
@@ -96,9 +106,21 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
 
     public override uint UartKernelHz(UartPeripheral instance, UartClockSource source) => source switch
     {
-        UartClockSource.Pclk1 when !OnApb2(instance) => HclkHz / Apb1Divider,
+        UartClockSource.Pclk1 when !OnApb2(instance) => Pclk1Hz,
         UartClockSource.Pclk2 when OnApb2(instance) => Pclk2Hz,
         UartClockSource.Hsi => HsiHz,
         _ => throw new InvalidDataException($"OSCFG_CLOCK: unsupported {instance.Name} kernel source")
     };
+
+    public override uint SpiKernelHz(SPIPeripheral instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        return instance.Name switch
+        {
+            "SPI1" or "SPI2" or "SPI3" => SystemSource == SystemClockSource.Pll1P ? Pll1QHz : HsiHz,
+            "SPI4" or "SPI5" => Pclk2Hz <= 125_000_000u ? Pclk2Hz : HsiHz,
+            "SPI6" => Pclk4Hz <= 125_000_000u ? Pclk4Hz : HsiHz,
+            _ => throw new InvalidDataException($"OSCFG_CLOCK: unsupported H723 SPI kernel clock for {instance.Name}")
+        };
+    }
 }

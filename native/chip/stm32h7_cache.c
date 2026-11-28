@@ -8,7 +8,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "stm32h7_cmsis.h"
+#include <stm32h7_cmsis.h>
 
 #define CACHE_RES(c) ((os_result){ (c), OS_DOMAIN_MEMORY, 0u, 0u })
 
@@ -30,10 +30,23 @@ static void stm32h7_dcache_invalidate(uintptr_t addr, size_t len)
     }
 }
 
+static void stm32h7_dcache_clean_invalidate(uintptr_t addr, size_t len)
+{
+#ifndef CONFIG_ARCH_DCACHE
+  (void)addr;
+#endif
+  if (len > 0u)
+    {
+      up_flush_dcache(addr, addr + len);
+      __DSB();
+    }
+}
+
 const os_cache_ops g_stm32h7_cache_ops =
 {
   .clean = stm32h7_dcache_clean,
-  .invalidate = stm32h7_dcache_invalidate
+  .invalidate = stm32h7_dcache_invalidate,
+  .clean_invalidate = stm32h7_dcache_clean_invalidate
 };
 
 /* Decode ARMv7-M MPU RASR TEX/C/B per ARMv7-M ARM Table B3-13 */
@@ -42,6 +55,12 @@ static uint8_t decode_mpu_rasr_policy(uint32_t rasr, bool force_wt)
   uint32_t tex = (rasr & MPU_RASR_TEX_Msk) >> MPU_RASR_TEX_Pos;
   bool c = (rasr & MPU_RASR_C_Msk) != 0u;
   bool b = (rasr & MPU_RASR_B_Msk) != 0u;
+
+  /* On Cortex-M7, Shareable Normal regions are forced Non-Cacheable in L1 */
+  if ((rasr & MPU_RASR_S_Msk) != 0u)
+    {
+      return OS_CACHE_POLICY_NONE;
+    }
 
   if (tex == 0u)
     {

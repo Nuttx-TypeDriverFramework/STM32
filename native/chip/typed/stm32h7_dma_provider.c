@@ -13,9 +13,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
-#include "stm32h7_cmsis.h"
-#include "stm32h7xx_ll_bus.h"
-#include "stm32h7xx_ll_dma.h"
+#include <stm32h7_cmsis.h>
+#include <stm32h7xx_ll_bus.h>
+#include <stm32h7xx_ll_dma.h>
 
 #define DMA_RESULT(c)       ((os_result){ (c), OS_DOMAIN_PLATFORM, 0u, 0u })
 #define STM32H7_DMA_STREAMS 16u

@@ -10,7 +10,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "stm32h7_cmsis.h"
+#include <stm32h7_cmsis.h>
 
 #define IRQ_RESULT(c)         ((os_result){ (c), OS_DOMAIN_PLATFORM, 0u, 0u })
 #define STM32H7_MAX_IRQ_SLOTS 32u

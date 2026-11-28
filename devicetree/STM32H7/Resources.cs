@@ -247,8 +247,55 @@ public sealed class SPDIFRXPeripheral : Peripheral
 }
 public sealed class SPIPeripheral : Peripheral
 {
-    internal SPIPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
+    private readonly int? rxRequest;
+    private readonly int? txRequest;
+
+    internal SPIPeripheral(
+        PartSelection part,
+        string name,
+        string instanceMacro,
+        string source,
+        uint instanceNumber = 0,
+        uint registerBase = 0,
+        int irq = 0,
+        int? rx = null,
+        int? tx = null,
+        string busGroupMacro = "",
+        ulong busGroupVal = 0,
+        string busPeriphMacro = "",
+        ulong busPeriphVal = 0,
+        string periphClkMacro = "",
+        ulong periphClkVal = 0)
+        : base(part, name, instanceMacro, source)
+    {
+        InstanceNumber = instanceNumber;
+        RegisterBase = registerBase;
+        InterruptNumber = irq;
+        rxRequest = rx;
+        txRequest = tx;
+        BusGroupMacro = busGroupMacro;
+        BusGroupVal = busGroupVal;
+        BusPeriphMacro = busPeriphMacro;
+        BusPeriphVal = busPeriphVal;
+        PeriphClkMacro = periphClkMacro;
+        PeriphClkVal = periphClkVal;
+    }
+
+    public uint InstanceNumber { get; }
+    public uint RegisterBase { get; }
+    public int InterruptNumber { get; }
+    public bool HasDmaRequests => rxRequest.HasValue && txRequest.HasValue;
+    public int RxDmaRequestNumber => rxRequest ?? throw NoDma1("RX");
+    public int TxDmaRequestNumber => txRequest ?? throw NoDma1("TX");
+    public string BusGroupMacro { get; }
+    public ulong BusGroupVal { get; }
+    public string BusPeriphMacro { get; }
+    public ulong BusPeriphVal { get; }
+    public string PeriphClkMacro { get; }
+    public ulong PeriphClkVal { get; }
+
+    private InvalidDataException NoDma1(string direction) =>
+        new($"OSCFG_REFERENCE: {Part.Part} {Name}.{direction} has no DMA1/2 request");
 }
 public sealed class SWPMIPeripheral : Peripheral
 {
@@ -420,7 +467,9 @@ public sealed partial class PartSelection
     public WWDGPeripheral WWDG1 => Instance<WWDGPeripheral>(nameof(WWDG1));
     public WWDGPeripheral WWDG2 => Instance<WWDGPeripheral>(nameof(WWDG2));
     public ChipPin PA0 => Pin(nameof(PA0));
+    public ChipPin PA0_C => Pin(nameof(PA0_C));
     public ChipPin PA1 => Pin(nameof(PA1));
+    public ChipPin PA1_C => Pin(nameof(PA1_C));
     public ChipPin PA10 => Pin(nameof(PA10));
     public ChipPin PA11 => Pin(nameof(PA11));
     public ChipPin PA12 => Pin(nameof(PA12));
@@ -459,7 +508,9 @@ public sealed partial class PartSelection
     public ChipPin PC13 => Pin(nameof(PC13));
     public ChipPin PC14 => Pin(nameof(PC14));
     public ChipPin PC15 => Pin(nameof(PC15));
+    public ChipPin PC2 => Pin(nameof(PC2));
     public ChipPin PC2_C => Pin(nameof(PC2_C));
+    public ChipPin PC3 => Pin(nameof(PC3));
     public ChipPin PC3_C => Pin(nameof(PC3_C));
     public ChipPin PC4 => Pin(nameof(PC4));
     public ChipPin PC5 => Pin(nameof(PC5));

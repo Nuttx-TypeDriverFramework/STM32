@@ -17,6 +17,7 @@
 
 static spinlock_t g_rcc_lock = SP_UNLOCKED;
 static uint8_t g_rcc_refcount[STM32H7_MAX_BUS_GROUPS][32u];
+static uint32_t g_rcc_early_mask[STM32H7_MAX_BUS_GROUPS];
 
 static os_result rcc_enable(const struct stm32h7_rcc_config *hw)
 {
@@ -135,6 +136,118 @@ static os_result rcc_disable(const struct stm32h7_rcc_config *hw)
 
   spin_unlock_irqrestore(&g_rcc_lock, flags);
   return OS_RESULT_OK;
+}
+
+bool stm32h7_rcc_claim_early_clock(uint8_t bus_group,
+                                   uint32_t ll_bus_periph)
+{
+  uint32_t claimed_mask = 0u;
+  irqstate_t flags;
+  uint32_t bit;
+
+  if (bus_group < STM32H7_LL_BUS_AHB1_GRP1 ||
+      bus_group >= STM32H7_MAX_BUS_GROUPS ||
+      ll_bus_periph == 0u)
+    {
+      return false;
+    }
+
+  flags = spin_lock_irqsave(&g_rcc_lock);
+  for (bit = 0u; bit < 32u; bit++)
+    {
+      uint32_t mask = UINT32_C(1) << bit;
+      if ((ll_bus_periph & mask) == 0u ||
+          (g_rcc_early_mask[bus_group] & mask) != 0u)
+        {
+          continue;
+        }
+
+      if (g_rcc_refcount[bus_group][bit] == UINT8_MAX)
+        {
+          spin_unlock_irqrestore(&g_rcc_lock, flags);
+          return false;
+        }
+    }
+
+  for (bit = 0u; bit < 32u; bit++)
+    {
+      uint32_t mask = UINT32_C(1) << bit;
+      if ((ll_bus_periph & mask) != 0u &&
+          (g_rcc_early_mask[bus_group] & mask) == 0u)
+        {
+          g_rcc_early_mask[bus_group] |= mask;
+          g_rcc_refcount[bus_group][bit]++;
+          claimed_mask |= mask;
+        }
+    }
+
+  if (!stm32h7_ll_bus_clock_control(bus_group, ll_bus_periph, true, true))
+    {
+      for (bit = 0u; bit < 32u; bit++)
+        {
+          uint32_t mask = UINT32_C(1) << bit;
+          if ((claimed_mask & mask) != 0u)
+            {
+              g_rcc_early_mask[bus_group] &= ~mask;
+              g_rcc_refcount[bus_group][bit]--;
+            }
+        }
+      spin_unlock_irqrestore(&g_rcc_lock, flags);
+      return false;
+    }
+
+  spin_unlock_irqrestore(&g_rcc_lock, flags);
+  return true;
+}
+
+void stm32h7_rcc_release_early_clock(uint8_t bus_group,
+                                     uint32_t ll_bus_periph)
+{
+  uint32_t gate_off_mask = 0u;
+  irqstate_t flags;
+  uint32_t bit;
+
+  if (bus_group < STM32H7_LL_BUS_AHB1_GRP1 ||
+      bus_group >= STM32H7_MAX_BUS_GROUPS ||
+      ll_bus_periph == 0u)
+    {
+      return;
+    }
+
+  flags = spin_lock_irqsave(&g_rcc_lock);
+  for (bit = 0u; bit < 32u; bit++)
+    {
+      uint32_t mask = UINT32_C(1) << bit;
+      if ((ll_bus_periph & mask) == 0u)
+        {
+          continue;
+        }
+
+      if ((g_rcc_early_mask[bus_group] & mask) != 0u)
+        {
+          g_rcc_early_mask[bus_group] &= ~mask;
+          if (g_rcc_refcount[bus_group][bit] > 0u)
+            {
+              g_rcc_refcount[bus_group][bit]--;
+              if (g_rcc_refcount[bus_group][bit] == 0u)
+                {
+                  gate_off_mask |= mask;
+                }
+            }
+        }
+      else if (g_rcc_refcount[bus_group][bit] == 0u)
+        {
+          gate_off_mask |= mask;
+        }
+    }
+
+  if (gate_off_mask != 0u)
+    {
+      (void)stm32h7_ll_bus_clock_control(bus_group, gate_off_mask,
+                                         false, false);
+    }
+
+  spin_unlock_irqrestore(&g_rcc_lock, flags);
 }
 
 static os_result rcc_get_rate_hz(const struct stm32h7_rcc_config *hw,

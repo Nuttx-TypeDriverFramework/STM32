@@ -17,6 +17,9 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
     public override required uint Apb2Divider { get; init; }
     public override required uint Apb3Divider { get; init; }
     public override required uint Apb4Divider { get; init; }
+    public UartClockSource? Usart16910Source { get; init; }
+    public UartClockSource? Usart234578Source { get; init; }
+    public UartClockSource? Lpuart1Source { get; init; }
 
     public override uint CpuHz => SystemHz / CpuDivider;
     public override uint HclkHz => CpuHz / AhbDivider;
@@ -52,6 +55,12 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
             if (divider is not (1 or 2 or 4 or 8 or 16) || HclkHz % divider != 0 ||
                 HclkHz / divider > 137_500_000)
                 throw new InvalidDataException("OSCFG_CLOCK: invalid H723 APB frequency/divider");
+        if (Usart16910Source is { } u16 && u16 is not (UartClockSource.Pclk2 or UartClockSource.Hsi))
+            throw new InvalidDataException("OSCFG_CLOCK: Usart16910Source must be Pclk2 or Hsi");
+        if (Usart234578Source is { } u23 && u23 is not (UartClockSource.Pclk1 or UartClockSource.Hsi))
+            throw new InvalidDataException("OSCFG_CLOCK: Usart234578Source must be Pclk1 or Hsi");
+        if (Lpuart1Source is { } lp && lp is not (UartClockSource.Pclk1 or UartClockSource.Hsi))
+            throw new InvalidDataException("OSCFG_CLOCK: Lpuart1Source must be Pclk1 or Hsi");
     }
 
     public override IReadOnlyDictionary<string, string> HalFields(

@@ -1,4 +1,4 @@
-/* STM32H7 family reset entry, Stage-0 DTB check, All-Cacheable SRAM init, and SysTick */
+/* STM32H7 family reset entry, Stage-0 C-struct clock/early-UART init, All-Cacheable SRAM init, and SysTick */
 #include <nuttx/config.h>
 #include <nuttx/arch.h>
 #include <nuttx/cache.h>
@@ -33,11 +33,6 @@ extern uint8_t _eramfuncs[];
 
 __attribute__((weak)) extern uint8_t _sdtcm_bss[];
 __attribute__((weak)) extern uint8_t _edtcm_bss[];
-__attribute__((weak)) extern const uint8_t __os_dtb_start[];
-__attribute__((weak)) extern const uint8_t __os_dtb_end[];
-#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
-extern const os_platform_boot_desc g_os_platform_boot_desc;
-#endif
 
 #ifdef CONFIG_ARCH_FPU
 extern void arm_fpuconfig(void);
@@ -76,10 +71,6 @@ static uint32_t g_hal_tick_ms;
 static uint32_t g_hal_last_cyccnt;
 static uint32_t g_hal_cyc_rem;
 static uint32_t g_hal_cpms = 64000u;
-
-static const uint8_t *g_stage0_dtb_blob;
-static uint32_t g_stage0_dtb_max_bytes;
-static uint32_t g_stage0_boot_flags;
 
 static uint32_t hal_advance_dwt(void)
 {
@@ -271,66 +262,6 @@ static noinstrument_function void copy_initialized_section(
     }
 }
 
-static const os_dtb_early_header *stage0_select_dtb(void)
-{
-#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
-  uintptr_t dtb_start = (uintptr_t)__os_dtb_start;
-  uintptr_t dtb_end   = (uintptr_t)__os_dtb_end;
-  uint32_t part_flags = OS_BOOT_FLAG_FALLBACK_DTB;
-
-  if (dtb_start != 0u && dtb_end > dtb_start)
-    {
-      uint32_t part_bytes = (uint32_t)(dtb_end - dtb_start);
-      if (os_dtb_early_header_check(
-              __os_dtb_start,
-              part_bytes,
-              g_os_platform_boot_desc.expected_fingerprint,
-              &part_flags))
-        {
-          g_stage0_dtb_blob = __os_dtb_start;
-          g_stage0_dtb_max_bytes = part_bytes;
-          g_stage0_boot_flags = OS_BOOT_FLAG_NONE;
-          return (const os_dtb_early_header *)(uintptr_t)__os_dtb_start;
-        }
-    }
-
-  if (g_os_platform_boot_desc.default_dtb != NULL &&
-      g_os_platform_boot_desc.default_dtb_size > 0u &&
-      os_dtb_early_header_valid(
-          g_os_platform_boot_desc.default_dtb,
-          g_os_platform_boot_desc.default_dtb_size,
-          g_os_platform_boot_desc.expected_fingerprint))
-    {
-      g_stage0_dtb_blob = g_os_platform_boot_desc.default_dtb;
-      g_stage0_dtb_max_bytes = g_os_platform_boot_desc.default_dtb_size;
-      g_stage0_boot_flags = part_flags | OS_BOOT_FLAG_FALLBACK_DTB;
-      return (const os_dtb_early_header *)(uintptr_t)g_os_platform_boot_desc.default_dtb;
-    }
-
-  /* §6.3: Both partition DTB and embedded default DTB failed -> halt */
-  for (;;)
-    {
-      __NOP();
-    }
-#else
-  return NULL;
-#endif
-}
-
-const uint8_t *stm32h7_stage0_dtb_blob(uint32_t *out_max_bytes,
-                                       uint32_t *out_boot_flags)
-{
-  if (out_max_bytes != NULL)
-    {
-      *out_max_bytes = g_stage0_dtb_max_bytes;
-    }
-  if (out_boot_flags != NULL)
-    {
-      *out_boot_flags = g_stage0_boot_flags;
-    }
-  return g_stage0_dtb_blob;
-}
-
 static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void);
 
 /* Common ARMv7-M start sets MSP. STM32H7 power supply commit must execute
@@ -346,7 +277,6 @@ __attribute__((naked, no_instrument_function)) void __start(void)
 
 static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
 {
-  const os_dtb_early_header *early_hdr;
   uint32_t irqn;
 
 #ifdef CONFIG_ARMV7M_STACKCHECK
@@ -425,9 +355,12 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
   arm_stack_check_init();
 #endif
 
-  /* §6.3 Stage 0: validate fixed 224-byte early header BEFORE PLL & Cache */
-  early_hdr = stage0_select_dtb();
-  g_core_clock_hz = stm32h7_variant_clock_init(early_hdr);
+  /* §6.3 Stage 0: initialize PLL/clock tree directly from firmware C struct */
+#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
+  g_core_clock_hz = stm32h7_variant_clock_init(&g_stm32h7_clock_config);
+#else
+  g_core_clock_hz = stm32h7_variant_clock_init(NULL);
+#endif
   hal_reanchor_clock_hz(g_core_clock_hz);
 
   mpu_reset();
@@ -474,8 +407,22 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
   up_enable_dcache();
 #endif
 
-#ifdef CONFIG_OS_UART
-  stm32h7_early_uart_init(early_hdr);
+#if defined(CONFIG_TYPED_DRIVER_FRAMEWORK) && defined(CONFIG_OS_UART)
+  stm32h7_early_uart_init(&g_stm32h7_early_uart_config);
+#endif
+
+  /* Register SoC platform lifecycle hooks before nx_start() enters
+   * board_late_initialize():
+   *   1) memory_init runs first in os_platform_boot_late (before Stage 10..60
+   *      device probes) to validate live SCB/MPU policies and arm DMA bounce;
+   *   2) early_retire runs strictly after os_console_late_initialize() to
+   *      release any unclaimed Stage-0 early UART pin/clock resources.
+   */
+#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
+  os_platform_set_memory_init_hook(stm32h7_memory_initialize);
+#  ifdef CONFIG_OS_UART
+  os_platform_set_early_retire_hook(stm32h7_early_uart_retire_unclaimed);
+#  endif
 #endif
 
 #ifdef CONFIG_ARCH_PERF_EVENTS

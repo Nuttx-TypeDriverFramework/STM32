@@ -40,9 +40,6 @@ extern "C" {
 #define STM32H7_ETH_DMA_MASTER_ID     8u
 #define STM32H7_DCACHE_LINE_BYTES     32u
 
-/* Stage-0 early clock blob magic ("CKH7") */
-#define STM32H7_EARLY_CLOCK_MAGIC     UINT32_C(0x37484B43)
-
 typedef enum stm32h7_ll_bus_group
 {
   STM32H7_LL_BUS_AHB1_GRP1 = 1u,
@@ -56,11 +53,21 @@ typedef enum stm32h7_ll_bus_group
   STM32H7_LL_BUS_APB4_GRP1 = 9u
 } stm32h7_ll_bus_group;
 
-typedef struct stm32h7_clock_plan_t
+typedef enum stm32h7_clock_mux_flags
+{
+  STM32H7_CLOCK_MUX_NONE            = 0u,
+  STM32H7_CLOCK_MUX_USART16910_HSI  = 1u << 0,
+  STM32H7_CLOCK_MUX_USART234578_HSI = 1u << 1,
+  STM32H7_CLOCK_MUX_LPUART1_HSI     = 1u << 2
+} stm32h7_clock_mux_flags;
+
+typedef struct stm32h7_clock_config_t
 {
   uint32_t hse_hz;
   uint32_t cpu_hz;
   uint32_t hclk_hz;
+  uint32_t cpu_divider;
+  uint32_t ahb_divider;
   uint32_t apb1_divider;
   uint32_t apb2_divider;
   uint32_t apb3_divider;
@@ -71,7 +78,10 @@ typedef struct stm32h7_clock_plan_t
   uint32_t pll_source;
   uint32_t sysclk_source;
   uint32_t vos_scale;
-} stm32h7_clock_plan_t;
+  uint32_t mux_flags;
+} stm32h7_clock_config_t;
+
+extern const stm32h7_clock_config_t g_stm32h7_clock_config;
 
 bool stm32h7_ll_bus_clock_control(uint8_t bus_group,
                                   uint32_t periph_mask,
@@ -83,13 +93,10 @@ uint32_t stm32h7_periph_clock_hz(uint64_t hal_periph_clk);
 /* Sub-series silicon hooks (chip/stm32h7<line>/) */
 
 void stm32h7_variant_supply_init(void);
-uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr);
+uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg);
 uint32_t stm32h7_variant_core_clock_hz(void);
 os_result stm32h7_variant_silicon_identify(uint32_t *out_dev_id,
                                            uint16_t *out_rev_id);
-
-const uint8_t *stm32h7_stage0_dtb_blob(uint32_t *out_max_bytes,
-                                       uint32_t *out_boot_flags);
 
 os_result stm32h7_memory_initialize(const os_platform_boot_desc *boot_desc);
 os_result stm32h7_memory_refresh_live_policy(void);

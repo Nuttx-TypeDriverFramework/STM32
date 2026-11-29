@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using CSConfig.Hardware;
 using CSConfig.NuttX.Families;
@@ -20,11 +19,12 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
 {
     private const string VariantHeader = Stm32H7Providers.VariantHeader;
     private const string UartHeader = "<arch/chip/stm32h7_uart.h>";
+    private const string EarlyUartHeader = "<arch/chip/stm32h7_uart_early.h>";
     private const string HalHeader = Stm32H7Providers.HalHeader;
     private const string LlBusHeader = Stm32H7Providers.LlBusHeader;
-    private const uint EarlyConsoleMagic = 0x37484E43u; // "CNH7"
 
     private static readonly CType PinEntryType = Stm32H7Providers.PinEntryType;
+    private static readonly CType EarlyUartConfigType = new("stm32h7_early_uart_config_t", EarlyUartHeader);
 
     private static readonly CStruct UartDriverConfigSchema = new(
         new CType("stm32h7_uart_driver_config_t", UartHeader),
@@ -76,7 +76,8 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
         ChipPin rx,
         UartLineConfig? line = null,
         UartRxMode? rxMode = null,
-        bool useDma = false,
+        TransportMode txTransport = TransportMode.Irq,
+        TransportMode rxTransport = TransportMode.Irq,
         ChipDmaStream? rxDma = null,
         ChipDmaStream? txDma = null,
         UartClockSource? kernelSource = null,
@@ -94,7 +95,8 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
             name,
             line ?? UartFamily.Line(115200),
             rxMode ?? UartRx.Raw(),
-            useDma,
+            txTransport,
+            rxTransport,
             source,
             callerFile,
             callerMember)
@@ -123,55 +125,57 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
     }
 
     protected override IChip Chip => Part;
-    protected override uint? TxDmaMasterId => UseDma ? TxDma?.Controller.MasterId : null;
-    protected override uint? RxDmaMasterId => UseDma ? RxDma?.Controller.MasterId : null;
+    protected override uint? TxDmaMasterId => TxTransport == TransportMode.Dma ? TxDma?.Controller.MasterId : null;
+    protected override uint? RxDmaMasterId =>
+        (RxTransport == TransportMode.Dma || !IsRxEnabled)
+            ? RxDma?.Controller.MasterId
+            : null;
     protected override ushort TxDmaAlignBytes => 1;
     protected override ushort RxDmaAlignBytes => 1;
     protected override uint TxDmaMaxStepBytes => 65535u;
     protected override uint RxDmaMaxStepBytes => 65535u;
     public override DriverRef Driver => DriverRef;
 
-    public byte[]? EarlyConsoleBlob
+    internal CObjectDecl? BuildEarlyUartObject()
     {
-        get
+        if (Line.Baudrate == 0)
+            return null;
+
+        uint af;
+        try
         {
-            if (Line.Baudrate == 0)
-                return null;
-
-            uint af;
-            try
-            {
-                af = Tx.AlternateFunction(Instance.Name + "_TX");
-            }
-            catch (InvalidDataException)
-            {
-                return null;
-            }
-
-            var (_, busGroupVal, _, busPeriphVal, _, periphClkVal) = ResolveUartBusClock(Instance.Name);
-            var (_, modeVal) = Stm32H7Providers.GpioModeIdent(alternateFunction: true, openDrain: PinDrive == UartPinDrive.OpenDrain);
-            var (_, pullVal) = Stm32H7Providers.GpioPullIdent(MapPullKind(PinPull));
-            var (_, speedVal) = Stm32H7Providers.GpioSpeedIdent((int)PinSpeed);
-            uint elecPacked = ((uint)modeVal & 0xFFu) |
-                              (((uint)pullVal & 0xFFu) << 8) |
-                              (((uint)speedVal & 0xFFu) << 16) |
-                              (Tx.IsAnalogSwitchPad ? (1u << 24) : 0u);
-
-            byte[] blob = new byte[11 * 4];
-            Span<byte> s = blob;
-            BinaryPrimitives.WriteUInt32LittleEndian(s[0..4], EarlyConsoleMagic);
-            BinaryPrimitives.WriteUInt32LittleEndian(s[4..8], Instance.RegisterBase);
-            BinaryPrimitives.WriteUInt32LittleEndian(s[8..12], Line.Baudrate);
-            BinaryPrimitives.WriteUInt32LittleEndian(s[12..16], (uint)busGroupVal);
-            BinaryPrimitives.WriteUInt32LittleEndian(s[16..20], (uint)busPeriphVal);
-            BinaryPrimitives.WriteUInt32LittleEndian(s[20..24], unchecked((uint)periphClkVal));
-            BinaryPrimitives.WriteUInt32LittleEndian(s[24..28], unchecked((uint)(periphClkVal >> 32)));
-            BinaryPrimitives.WriteUInt32LittleEndian(s[28..32], Tx.PortIndex);
-            BinaryPrimitives.WriteUInt32LittleEndian(s[32..36], Tx.Line);
-            BinaryPrimitives.WriteUInt32LittleEndian(s[36..40], af);
-            BinaryPrimitives.WriteUInt32LittleEndian(s[40..44], elecPacked);
-            return blob;
+            af = Tx.AlternateFunction(Instance.Name + "_TX");
         }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+
+        var (busGroupMacro, busGroupVal, busPeriphMacro, busPeriphVal, periphClkMacro, periphClkVal) =
+            ResolveUartBusClock(Instance.Name);
+        var (modeMacro, modeVal) = Stm32H7Providers.GpioModeIdent(alternateFunction: true, openDrain: PinDrive == UartPinDrive.OpenDrain);
+        var (pullMacro, pullVal) = Stm32H7Providers.GpioPullIdent(MapPullKind(PinPull));
+        var (speedMacro, speedVal) = Stm32H7Providers.GpioSpeedIdent((int)PinSpeed);
+
+        var value = new CStruct(
+            EarlyUartConfigType,
+            [
+                new CField("enabled", new CBool(true)),
+                new CField("register_base", new CIdent(Instance.InstanceMacro + "_BASE", HalHeader, Instance.RegisterBase, CIntKind.UIntPtr)),
+                new CField("baudrate", new CInt(Line.Baudrate, CIntKind.U32)),
+                new CField("bus_group", new CIdent(busGroupMacro, VariantHeader, busGroupVal, CIntKind.U32)),
+                new CField("ll_bus_periph", new CIdent(busPeriphMacro, LlBusHeader, busPeriphVal, CIntKind.U32)),
+                new CField("hal_periph_clk", new CIdent(periphClkMacro, HalHeader, periphClkVal, CIntKind.U64)),
+                new CField("tx_port_index", new CInt(Tx.PortIndex, CIntKind.U32)),
+                new CField("tx_pin_mask", new CIdent("GPIO_PIN_" + Tx.Line, HalHeader, 1UL << (int)Tx.Line, CIntKind.U32)),
+                new CField("tx_pin_id", new CInt(Tx.PinId, CIntKind.U32)),
+                new CField("tx_mode", new CIdent(modeMacro, HalHeader, modeVal, CIntKind.U32)),
+                new CField("tx_pull", new CIdent(pullMacro, HalHeader, pullVal, CIntKind.U32)),
+                new CField("tx_speed", new CIdent(speedMacro, HalHeader, speedVal, CIntKind.U32)),
+                new CField("tx_alternate", new CInt(af, CIntKind.U32)),
+                new CField("tx_analog_switch", new CBool(Tx.IsAnalogSwitchPad))
+            ]);
+        return new CObjectDecl("g_stm32h7_early_uart_config", value);
     }
 
     public override IEnumerable<ResourceUse> Resources
@@ -210,41 +214,42 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
                 pinCfg,
                 [new ResourceKey("pin", Tx.GpioName), new ResourceKey("pin", Rx.GpioName)]);
 
-            var irqCfg = new CStruct(
-                Stm32H7Providers.Irq.ConfigType,
-                [
-                    new CField("irqn", new CIdent(Instance.Name + "_IRQn", HalHeader, unchecked((ulong)(long)Instance.InterruptNumber), CIntKind.I32)),
-                    new CField("priority", new CInt(Nvic.Uart, CIntKind.U8))
-                ]);
-            yield return new ResourceUse(
-                Stm32H7Providers.Irq,
-                irqCfg,
-                [new ResourceKey("irq", $"IRQ:{Instance.InterruptNumber}")]);
-
-            if (UseDma)
+            bool needsUartIrq = TxTransport != TransportMode.Poll || (IsRxEnabled && RxTransport != TransportMode.Poll);
+            if (needsUartIrq)
             {
-                if (RxDma is { } rxStream)
-                {
-                    int rxReq = TryDmaRequest(isRx: true);
-                    yield return new ResourceUse(
-                        Stm32H7Providers.Dma,
-                        BuildDmaConfig(rxStream, isRx: true, rxReq, RxDmaPriority, Nvic.RxDma),
-                        [
-                            new ResourceKey("dma-stream", $"{rxStream.Controller.Name}.S{rxStream.Number}"),
-                            new ResourceKey("irq", $"IRQ:{rxStream.InterruptNumber}")
-                        ]);
-                }
-                if (TxDma is { } txStream)
-                {
-                    int txReq = TryDmaRequest(isRx: false);
-                    yield return new ResourceUse(
-                        Stm32H7Providers.Dma,
-                        BuildDmaConfig(txStream, isRx: false, txReq, TxDmaPriority, Nvic.TxDma),
-                        [
-                            new ResourceKey("dma-stream", $"{txStream.Controller.Name}.S{txStream.Number}"),
-                            new ResourceKey("irq", $"IRQ:{txStream.InterruptNumber}")
-                        ]);
-                }
+                var irqCfg = new CStruct(
+                    Stm32H7Providers.Irq.ConfigType,
+                    [
+                        new CField("irqn", new CIdent(Instance.Name + "_IRQn", HalHeader, unchecked((ulong)(long)Instance.InterruptNumber), CIntKind.I32)),
+                        new CField("priority", new CInt(Nvic.Uart, CIntKind.U8))
+                    ]);
+                yield return new ResourceUse(
+                    Stm32H7Providers.Irq,
+                    irqCfg,
+                    [new ResourceKey("irq", $"IRQ:{Instance.InterruptNumber}")]);
+            }
+
+            if (IsRxEnabled && RxTransport == TransportMode.Dma && RxDma is { } rxStream)
+            {
+                int rxReq = TryDmaRequest(isRx: true);
+                yield return new ResourceUse(
+                    Stm32H7Providers.Dma,
+                    BuildDmaConfig(rxStream, isRx: true, rxReq, RxDmaPriority, Nvic.RxDma),
+                    [
+                        new ResourceKey("dma-stream", $"{rxStream.Controller.Name}.S{rxStream.Number}"),
+                        new ResourceKey("irq", $"IRQ:{rxStream.InterruptNumber}")
+                    ]);
+            }
+            if (TxTransport == TransportMode.Dma && TxDma is { } txStream)
+            {
+                int txReq = TryDmaRequest(isRx: false);
+                yield return new ResourceUse(
+                    Stm32H7Providers.Dma,
+                    BuildDmaConfig(txStream, isRx: false, txReq, TxDmaPriority, Nvic.TxDma),
+                    [
+                        new ResourceKey("dma-stream", $"{txStream.Controller.Name}.S{txStream.Number}"),
+                        new ResourceKey("irq", $"IRQ:{txStream.InterruptNumber}")
+                    ]);
             }
         }
     }
@@ -266,8 +271,8 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
                     new CField("rx_pin", BuildPinConfig(Rx, Instance.Name + "_RX")),
                     new CField("irqn", new CIdent(Instance.Name + "_IRQn", HalHeader, unchecked((ulong)(long)Instance.InterruptNumber), CIntKind.I32)),
                     new CField("irq_priority", new CInt(Nvic.Uart, CIntKind.U8)),
-                    new CField("rx_dma", UseDma && RxDma is { } rx ? BuildDmaConfig(rx, isRx: true, TryDmaRequest(true), RxDmaPriority, Nvic.RxDma) : CNull.Value),
-                    new CField("tx_dma", UseDma && TxDma is { } tx ? BuildDmaConfig(tx, isRx: false, TryDmaRequest(false), TxDmaPriority, Nvic.TxDma) : CNull.Value),
+                    new CField("rx_dma", IsRxEnabled && RxTransport == TransportMode.Dma && RxDma is { } rx ? BuildDmaConfig(rx, isRx: true, TryDmaRequest(true), RxDmaPriority, Nvic.RxDma) : CNull.Value),
+                    new CField("tx_dma", TxTransport == TransportMode.Dma && TxDma is { } tx ? BuildDmaConfig(tx, isRx: false, TryDmaRequest(false), TxDmaPriority, Nvic.TxDma) : CNull.Value),
                 ]);
         }
     }
@@ -319,10 +324,11 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
             }
             else
             {
+                bool usesAnyDma = TxTransport == TransportMode.Dma || (IsRxEnabled && RxTransport == TransportMode.Dma);
                 string category = ex.Message.StartsWith("OSCFG_CLOCK:", StringComparison.Ordinal)
                     ? "OSCFG_CLOCK_CONFLICT"
                     : ex.Message.Contains("LPUART1", StringComparison.Ordinal)
-                        ? (UseDma ? "OSCFG_DMA_EXHAUSTED" : "OSCFG_CLOCK_CONFLICT")
+                        ? (usesAnyDma ? "OSCFG_DMA_EXHAUSTED" : "OSCFG_CLOCK_CONFLICT")
                         : ex.Message.Contains("mixed chip instances", StringComparison.Ordinal)
                             ? "OSCFG_TOPOLOGY"
                             : "OSCFG_PIN_CONFLICT";
@@ -340,8 +346,8 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
             ctx.Error(Source, "OSCFG_DMA_EXHAUSTED", $"UART '{Name}' has an invalid DMA priority.");
         }
 
-        bool hasRxDma = UseDma && RxDma is not null;
-        bool hasTxDma = UseDma && TxDma is not null;
+        bool hasRxDma = IsRxEnabled && RxTransport == TransportMode.Dma && RxDma is not null;
+        bool hasTxDma = TxTransport == TransportMode.Dma && TxDma is not null;
         if (Nvic.Uart is < 8 or > 15 ||
             (hasRxDma && Nvic.RxDma is < 8 or > 15) ||
             (hasTxDma && Nvic.TxDma is < 8 or > 15))
@@ -350,21 +356,15 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
                 $"UART '{Name}' NVIC and DMA IRQ priorities must be within NuttX normal priority levels 8..15.");
         }
 
-        if (UseDma)
+        bool ValidStream(ChipDmaStream? s) => s is not null && (s.Controller == Part.DMA1 || s.Controller == Part.DMA2);
+        if (IsRxEnabled && RxTransport == TransportMode.Dma && RxDma is not null)
         {
-            bool ValidStream(ChipDmaStream? s) => s is not null && (s.Controller == Part.DMA1 || s.Controller == Part.DMA2);
-            if (RxDma is null && TxDma is null)
-            {
-                ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
-                    $"UART '{Name}' with UseDma=true requires at least one DMA1/DMA2 stream (rxDma and/or txDma).");
-            }
-
-            if (RxDma is not null && !ValidStream(RxDma))
+            if (!ValidStream(RxDma))
             {
                 ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
                     $"UART '{Name}' RX DMA stream must belong to DMA1 or DMA2.");
             }
-            else if (RxDma is not null)
+            else
             {
                 try { _ = Instance.RxDmaRequestNumber; }
                 catch (InvalidDataException ex)
@@ -372,13 +372,16 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
                     ctx.Error(Source, "OSCFG_DMA_EXHAUSTED", Stm32H7ClockPlanAdapter.StripOscfgPrefix(ex.Message));
                 }
             }
+        }
 
-            if (TxDma is not null && !ValidStream(TxDma))
+        if (TxTransport == TransportMode.Dma && TxDma is not null)
+        {
+            if (!ValidStream(TxDma))
             {
                 ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
                     $"UART '{Name}' TX DMA stream must belong to DMA1 or DMA2.");
             }
-            else if (TxDma is not null)
+            else
             {
                 try { _ = Instance.TxDmaRequestNumber; }
                 catch (InvalidDataException ex)
@@ -386,12 +389,12 @@ public sealed class Stm32H7UartNode : UartNodeBase, IDeviceNode
                     ctx.Error(Source, "OSCFG_DMA_EXHAUSTED", Stm32H7ClockPlanAdapter.StripOscfgPrefix(ex.Message));
                 }
             }
+        }
 
-            if (RxDma is not null && TxDma is not null && RxDma == TxDma)
-            {
-                ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
-                    $"UART '{Name}' RX and TX must use distinct DMA streams.");
-            }
+        if (hasRxDma && hasTxDma && RxDma == TxDma)
+        {
+            ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
+                $"UART '{Name}' RX and TX must use distinct DMA streams.");
         }
 
         string muxGroup = Instance.Name == "LPUART1"
@@ -547,7 +550,8 @@ public static class Stm32H7Uart
         ChipPin rx,
         UartLineConfig? line = null,
         UartRxMode? rxMode = null,
-        bool useDma = false,
+        TransportMode txTransport = TransportMode.Irq,
+        TransportMode rxTransport = TransportMode.Irq,
         ChipDmaStream? rxDma = null,
         ChipDmaStream? txDma = null,
         UartClockSource? kernelSource = null,
@@ -569,7 +573,8 @@ public static class Stm32H7Uart
             rx,
             line,
             rxMode,
-            useDma,
+            txTransport,
+            rxTransport,
             rxDma,
             txDma,
             kernelSource,
@@ -584,9 +589,10 @@ public static class Stm32H7Uart
 
     public static DriverSupport Support(
         uint maxDevices = 1,
-        bool useDma = false,
+        TransportMode txTransport = TransportMode.Irq,
+        TransportMode rxTransport = TransportMode.Irq,
         uint? rxBytes = null,
         [CallerFilePath] string callerFile = "",
         [CallerMemberName] string callerMember = "") =>
-        UartFamily.Support(Stm32H7UartNode.DriverRef, maxDevices, useDma, rxBytes, callerFile, callerMember);
+        UartFamily.Support(Stm32H7UartNode.DriverRef, maxDevices, txTransport, rxTransport, rxBytes, callerFile, callerMember);
 }

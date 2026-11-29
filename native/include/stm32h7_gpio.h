@@ -34,6 +34,7 @@ struct stm32h7_gpio_config
 OS_PIN_PROVIDER_DECLARE(stm32h7_gpio, struct stm32h7_gpio_config);
 
 os_result stm32h7_gpio_claim_early_pin(const stm32h7_pin_hw_entry *entry);
+void stm32h7_gpio_release_early_pin(uint32_t port_index, uint32_t pin_mask);
 void stm32h7_gpio_write_pin(const stm32h7_pin_hw_entry *entry, bool high);
 GPIO_TypeDef *stm32h7_gpio_port_by_index(uint32_t port_index);
 os_result stm32h7_gpio_write_claimed_pin(uint32_t port_index,

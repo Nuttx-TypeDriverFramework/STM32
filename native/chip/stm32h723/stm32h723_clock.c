@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 #include <stm32h7_cmsis.h>
 #include <stm32h7xx_ll_pwr.h>
 
@@ -207,25 +208,12 @@ static void compute_flash_timing(uint32_t vos_scale,
     }
 }
 
-uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
+uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
 {
-  RCC_OscInitTypeDef osc_init = { 0 };
-  RCC_ClkInitTypeDef clk_init = { 0 };
-  RCC_PeriphCLKInitTypeDef periph_init = { 0 };
+  RCC_OscInitTypeDef osc_init;
+  RCC_ClkInitTypeDef clk_init;
+  RCC_PeriphCLKInitTypeDef periph_init;
   uint32_t timeout;
-  uint32_t hse_hz;
-  uint32_t pll_src;
-  uint32_t pll_m;
-  uint32_t pll_n;
-  uint32_t pll_p;
-  uint32_t sys_src;
-  uint32_t cpu_div;
-  uint32_t ahb_div;
-  uint32_t apb_packed;
-  uint32_t vos_scale;
-  uint32_t expected_cpu_hz;
-  uint32_t expected_hclk_hz;
-  uint32_t mux_flags;
   uint32_t flash_latency = FLASH_LATENCY_DEFAULT;
   uint32_t flash_delay = FLASH_PROGRAMMING_DELAY_2;
   uint32_t hz;
@@ -233,52 +221,35 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
   /* Park SYSCLK on HSI before reconfiguring inherited PLLs */
   if (__HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI)
     {
-      RCC_OscInitTypeDef hsi_osc = { 0 };
-      RCC_ClkInitTypeDef hsi_clk = { 0 };
-      hsi_osc.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-      hsi_osc.HSIState = RCC_HSI_DIV1;
-      hsi_osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-      hsi_osc.PLL.PLLState = RCC_PLL_NONE;
-      if (HAL_RCC_OscConfig(&hsi_osc) != HAL_OK)
+      memset(&osc_init, 0, sizeof(osc_init));
+      memset(&clk_init, 0, sizeof(clk_init));
+      osc_init.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+      osc_init.HSIState = RCC_HSI_DIV1;
+      osc_init.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+      osc_init.PLL.PLLState = RCC_PLL_NONE;
+      if (HAL_RCC_OscConfig(&osc_init) != HAL_OK)
         {
           clock_failed(CLOCK_STAGE_SAFE_HSI);
         }
 
-      hsi_clk.ClockType = RCC_CLOCKTYPE_SYSCLK;
-      hsi_clk.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
-      if (HAL_RCC_ClockConfig(&hsi_clk, FLASH_LATENCY_DEFAULT) != HAL_OK)
+      clk_init.ClockType = RCC_CLOCKTYPE_SYSCLK;
+      clk_init.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+      if (HAL_RCC_ClockConfig(&clk_init, FLASH_LATENCY_DEFAULT) != HAL_OK)
         {
           clock_failed(CLOCK_STAGE_SAFE_HSI);
         }
     }
 
-  if (hdr == NULL ||
-      (hdr->flags & OS_DTB_FLAG_EARLY_CLOCK) == 0u ||
-      hdr->clock_words[0] != STM32H7_EARLY_CLOCK_MAGIC ||
-      hdr->clock_words[1] != 1u)
+  if (cfg == NULL)
     {
       __HAL_RCC_D2SRAM1_CLK_ENABLE();
       __HAL_RCC_D2SRAM2_CLK_ENABLE();
       return stm32h7_variant_core_clock_hz();
     }
 
-  hse_hz           = hdr->clock_words[2];
-  pll_src          = hdr->clock_words[3];
-  pll_m            = hdr->clock_words[4];
-  pll_n            = hdr->clock_words[5];
-  pll_p            = hdr->clock_words[6];
-  sys_src          = hdr->clock_words[7];
-  cpu_div          = hdr->clock_words[8];
-  ahb_div          = hdr->clock_words[9];
-  apb_packed       = hdr->clock_words[10];
-  vos_scale        = hdr->clock_words[11];
-  expected_cpu_hz  = hdr->clock_words[12];
-  expected_hclk_hz = hdr->clock_words[13];
-  mux_flags        = hdr->clock_words[14];
-
-  if (hse_hz != 0u)
+  if (cfg->hse_hz != 0u)
     {
-      g_stm32h7_hse_hz = hse_hz;
+      g_stm32h7_hse_hz = cfg->hse_hz;
     }
 
   __HAL_RCC_PLL_DISABLE();
@@ -296,26 +267,29 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
     }
 
   __HAL_RCC_SYSCFG_CLK_ENABLE();
-  if (HAL_PWREx_ControlVoltageScaling(vos_scale) != HAL_OK)
+  if (HAL_PWREx_ControlVoltageScaling(cfg->vos_scale) != HAL_OK)
     {
       clock_failed(CLOCK_STAGE_VOS);
     }
 
+  memset(&osc_init, 0, sizeof(osc_init));
   osc_init.OscillatorType = RCC_OSCILLATORTYPE_HSI;
   osc_init.HSIState = RCC_HSI_DIV1;
   osc_init.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-  if (sys_src == RCC_SYSCLKSOURCE_PLLCLK && pll_src == RCC_PLLSOURCE_HSE)
+  if (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK &&
+      cfg->pll_source == RCC_PLLSOURCE_HSE)
     {
       osc_init.OscillatorType |= RCC_OSCILLATORTYPE_HSE;
       osc_init.HSEState = RCC_HSE_ON;
     }
 
-  if (sys_src == RCC_SYSCLKSOURCE_PLLCLK)
+  if (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK)
     {
       uint32_t pll_in_hz =
-          (pll_src == RCC_PLLSOURCE_HSE ? g_stm32h7_hse_hz : 64000000u) /
-          (pll_m > 0u ? pll_m : 1u);
-      uint64_t vco_hz = (uint64_t)pll_in_hz * (uint64_t)pll_n;
+          (cfg->pll_source == RCC_PLLSOURCE_HSE ?
+           g_stm32h7_hse_hz : 64000000u) /
+          (cfg->pll1_m > 0u ? cfg->pll1_m : 1u);
+      uint64_t vco_hz = (uint64_t)pll_in_hz * (uint64_t)cfg->pll1_n;
       uint32_t pll_q = (uint32_t)((vco_hz + 199999999ULL) / 200000000ULL);
 
       if (pll_q < 4u)
@@ -328,10 +302,10 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
         }
 
       osc_init.PLL.PLLState = RCC_PLL_ON;
-      osc_init.PLL.PLLSource = pll_src;
-      osc_init.PLL.PLLM = pll_m;
-      osc_init.PLL.PLLN = pll_n;
-      osc_init.PLL.PLLP = pll_p;
+      osc_init.PLL.PLLSource = cfg->pll_source;
+      osc_init.PLL.PLLM = cfg->pll1_m;
+      osc_init.PLL.PLLN = cfg->pll1_n;
+      osc_init.PLL.PLLP = cfg->pll1_p;
       osc_init.PLL.PLLQ = pll_q;
       osc_init.PLL.PLLR = 2u;
       osc_init.PLL.PLLRGE = pll_in_hz >= 8000000u ? RCC_PLL1VCIRANGE_3 :
@@ -339,7 +313,7 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
                             pll_in_hz >= 2000000u ? RCC_PLL1VCIRANGE_1 :
                                                     RCC_PLL1VCIRANGE_0;
       osc_init.PLL.PLLVCOSEL =
-          (pll_in_hz <= 2000000u && vco_hz <= 420000000ULL) ?
+          (pll_in_hz < 2000000u && vco_hz <= 420000000ULL) ?
               RCC_PLL1VCOMEDIUM : RCC_PLL1VCOWIDE;
       osc_init.PLL.PLLFRACN = 0u;
     }
@@ -353,18 +327,20 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
       clock_failed(CLOCK_STAGE_OSC_PLL);
     }
 
-  compute_flash_timing(vos_scale, expected_hclk_hz, &flash_latency, &flash_delay);
+  compute_flash_timing(cfg->vos_scale, cfg->hclk_hz,
+                       &flash_latency, &flash_delay);
 
+  memset(&clk_init, 0, sizeof(clk_init));
   clk_init.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
                        RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2 |
                        RCC_CLOCKTYPE_D3PCLK1 | RCC_CLOCKTYPE_D1PCLK1;
-  clk_init.SYSCLKSource   = sys_src;
-  clk_init.SYSCLKDivider  = map_sysclk_div(cpu_div);
-  clk_init.AHBCLKDivider  = map_ahb_div(ahb_div);
-  clk_init.APB1CLKDivider = map_apb1_div(apb_packed & 0xFFu);
-  clk_init.APB2CLKDivider = map_apb2_div((apb_packed >> 8) & 0xFFu);
-  clk_init.APB3CLKDivider = map_apb3_div((apb_packed >> 16) & 0xFFu);
-  clk_init.APB4CLKDivider = map_apb4_div((apb_packed >> 24) & 0xFFu);
+  clk_init.SYSCLKSource   = cfg->sysclk_source;
+  clk_init.SYSCLKDivider  = map_sysclk_div(cfg->cpu_divider);
+  clk_init.AHBCLKDivider  = map_ahb_div(cfg->ahb_divider);
+  clk_init.APB1CLKDivider = map_apb1_div(cfg->apb1_divider);
+  clk_init.APB2CLKDivider = map_apb2_div(cfg->apb2_divider);
+  clk_init.APB3CLKDivider = map_apb3_div(cfg->apb3_divider);
+  clk_init.APB4CLKDivider = map_apb4_div(cfg->apb4_divider);
 
   if (HAL_RCC_ClockConfig(&clk_init, flash_latency) != HAL_OK)
     {
@@ -373,6 +349,7 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
 
   __HAL_FLASH_SET_PROGRAM_DELAY(flash_delay);
 
+  memset(&periph_init, 0, sizeof(periph_init));
   periph_init.PeriphClockSelection = RCC_PERIPHCLK_USART16 |
                                      RCC_PERIPHCLK_USART234578 |
                                      RCC_PERIPHCLK_LPUART1 |
@@ -380,14 +357,17 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
                                      RCC_PERIPHCLK_SPI45 |
                                      RCC_PERIPHCLK_SPI6;
   periph_init.Usart16ClockSelection =
-      (mux_flags & 1u) != 0u ? RCC_USART16910CLKSOURCE_HSI :
-                               RCC_USART16910CLKSOURCE_D2PCLK2;
+      (cfg->mux_flags & STM32H7_CLOCK_MUX_USART16910_HSI) != 0u ?
+          RCC_USART16910CLKSOURCE_HSI :
+          RCC_USART16910CLKSOURCE_D2PCLK2;
   periph_init.Usart234578ClockSelection =
-      (mux_flags & 2u) != 0u ? RCC_USART234578CLKSOURCE_HSI :
-                               RCC_USART234578CLKSOURCE_D2PCLK1;
+      (cfg->mux_flags & STM32H7_CLOCK_MUX_USART234578_HSI) != 0u ?
+          RCC_USART234578CLKSOURCE_HSI :
+          RCC_USART234578CLKSOURCE_D2PCLK1;
   periph_init.Lpuart1ClockSelection =
-      (mux_flags & 4u) != 0u ? RCC_LPUART1CLKSOURCE_HSI :
-                               RCC_LPUART1CLKSOURCE_D3PCLK1;
+      (cfg->mux_flags & STM32H7_CLOCK_MUX_LPUART1_HSI) != 0u ?
+          RCC_LPUART1CLKSOURCE_HSI :
+          RCC_LPUART1CLKSOURCE_D3PCLK1;
 
   /* DS13313: SPI4/5 & SPI6 kernel clocks must not exceed 125 MHz at VOS0 */
   periph_init.Spi45ClockSelection =
@@ -397,7 +377,7 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
       HAL_RCCEx_GetD3PCLK1Freq() <= 125000000u ? RCC_SPI6CLKSOURCE_D3PCLK1 :
                                                  RCC_SPI6CLKSOURCE_HSI;
 
-  if (sys_src == RCC_SYSCLKSOURCE_PLLCLK)
+  if (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK)
     {
       periph_init.Spi123ClockSelection = RCC_SPI123CLKSOURCE_PLL;
     }
@@ -417,7 +397,7 @@ uint32_t stm32h7_variant_clock_init(const os_dtb_early_header *hdr)
   __HAL_RCC_D2SRAM2_CLK_ENABLE();
 
   hz = stm32h7_variant_core_clock_hz();
-  if (expected_cpu_hz != 0u && hz != expected_cpu_hz)
+  if (cfg->cpu_hz != 0u && hz != cfg->cpu_hz)
     {
       clock_failed(CLOCK_STAGE_VERIFY);
     }

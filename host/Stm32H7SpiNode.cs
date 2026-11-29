@@ -67,7 +67,7 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
         ChipPin miso,
         ChipPin mosi,
         uint maxHz = 20_000_000,
-        bool useDma = false,
+        TransportMode transport = TransportMode.Irq,
         ChipDmaStream? rxDma = null,
         ChipDmaStream? txDma = null,
         uint maxSessions = 8,
@@ -82,7 +82,7 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
         : base(
             name,
             maxHz,
-            useDma,
+            transport,
             maxSessions,
             source,
             callerFile,
@@ -111,8 +111,8 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
     }
 
     protected override IChip Chip => Part;
-    protected override uint? TxDmaMasterId => UseDma ? TxDma?.Controller.MasterId : null;
-    protected override uint? RxDmaMasterId => UseDma ? RxDma?.Controller.MasterId : null;
+    protected override uint? TxDmaMasterId => Transport == TransportMode.Dma ? TxDma?.Controller.MasterId : null;
+    protected override uint? RxDmaMasterId => Transport == TransportMode.Dma ? RxDma?.Controller.MasterId : null;
     protected override ushort TxDmaAlignBytes => 1;
     protected override ushort RxDmaAlignBytes => 1;
     protected override uint TxDmaMaxStepBytes => 32768u;
@@ -158,18 +158,21 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
                     new ResourceKey("pin", Mosi.GpioName)
                 ]);
 
-            var irqCfg = new CStruct(
-                Stm32H7Providers.Irq.ConfigType,
-                [
-                    new CField("irqn", new CIdent(Instance.Name + "_IRQn", HalHeader, unchecked((ulong)(long)Instance.InterruptNumber), CIntKind.I32)),
-                    new CField("priority", new CInt(Nvic.Spi, CIntKind.U8))
-                ]);
-            yield return new ResourceUse(
-                Stm32H7Providers.Irq,
-                irqCfg,
-                [new ResourceKey("irq", $"IRQ:{Instance.InterruptNumber}")]);
+            if (Transport != TransportMode.Poll)
+            {
+                var irqCfg = new CStruct(
+                    Stm32H7Providers.Irq.ConfigType,
+                    [
+                        new CField("irqn", new CIdent(Instance.Name + "_IRQn", HalHeader, unchecked((ulong)(long)Instance.InterruptNumber), CIntKind.I32)),
+                        new CField("priority", new CInt(Nvic.Spi, CIntKind.U8))
+                    ]);
+                yield return new ResourceUse(
+                    Stm32H7Providers.Irq,
+                    irqCfg,
+                    [new ResourceKey("irq", $"IRQ:{Instance.InterruptNumber}")]);
+            }
 
-            if (UseDma)
+            if (Transport == TransportMode.Dma)
             {
                 if (RxDma is { } rxStream)
                 {
@@ -212,10 +215,10 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
             new CField("mosi_pin", BuildSpiPinEntry(Mosi, Instance.Name + "_MOSI")),
             new CField("irqn", new CIdent(Instance.Name + "_IRQn", HalHeader, unchecked((ulong)(long)Instance.InterruptNumber), CIntKind.I32)),
             new CField("irq_priority", new CInt(Nvic.Spi, CIntKind.U8)),
-            new CField("rx_dma", UseDma && RxDma is { } rx && Instance.HasDmaRequests
+            new CField("rx_dma", Transport == TransportMode.Dma && RxDma is { } rx && Instance.HasDmaRequests
                 ? Stm32H7Providers.BuildDmaRoute(rx, $"DMA_REQUEST_{Instance.Name}_RX", Instance.RxDmaRequestNumber, RxDmaPriority, Nvic.RxDma)
                 : CNull.Value),
-            new CField("tx_dma", UseDma && TxDma is { } tx && Instance.HasDmaRequests
+            new CField("tx_dma", Transport == TransportMode.Dma && TxDma is { } tx && Instance.HasDmaRequests
                 ? Stm32H7Providers.BuildDmaRoute(tx, $"DMA_REQUEST_{Instance.Name}_TX", Instance.TxDmaRequestNumber, TxDmaPriority, Nvic.TxDma)
                 : CNull.Value)
         ]);
@@ -329,9 +332,15 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
                 $"SPI bus '{Name}' has an invalid GPIO electrical configuration.");
         }
 
+        if (!Enum.IsDefined(RxDmaPriority) || !Enum.IsDefined(TxDmaPriority))
+        {
+            ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
+                $"SPI bus '{Name}' has an invalid DMA priority.");
+        }
+
         CheckNvicPriority(ctx, Nvic.Spi, $"{Instance.Name} IRQ");
 
-        if (UseDma)
+        if (Transport == TransportMode.Dma)
         {
             if (!Instance.HasDmaRequests)
             {
@@ -342,7 +351,7 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
             if (RxDma is null || TxDma is null)
             {
                 ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
-                    $"SPI bus '{Name}' has useDma=true and requires both rxDma and txDma streams.");
+                    $"SPI bus '{Name}' uses TransportMode.Dma and requires both rxDma and txDma streams.");
             }
             else
             {
@@ -444,7 +453,7 @@ public static class Stm32H7Spi
         ChipPin miso,
         ChipPin mosi,
         uint maxHz = 20_000_000,
-        bool useDma = false,
+        TransportMode transport = TransportMode.Irq,
         ChipDmaStream? rxDma = null,
         ChipDmaStream? txDma = null,
         uint maxSessions = 8,
@@ -465,7 +474,7 @@ public static class Stm32H7Spi
             miso,
             mosi,
             maxHz,
-            useDma,
+            transport,
             rxDma,
             txDma,
             maxSessions,
@@ -480,8 +489,8 @@ public static class Stm32H7Spi
 
     public static DriverSupport Support(
         uint maxDevices = 1,
-        bool useDma = false,
+        TransportMode transport = TransportMode.Irq,
         [CallerFilePath] string file = "",
         [CallerMemberName] string member = "") =>
-        SpiFamily.Support(Stm32H7SpiNode.DriverRef, maxDevices, useDma, file, member);
+        SpiFamily.Support(Stm32H7SpiNode.DriverRef, maxDevices, transport, file, member);
 }

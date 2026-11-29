@@ -18,6 +18,11 @@ struct stm32h7_rcc_config
 
 OS_CLOCK_PROVIDER_DECLARE(stm32h7_rcc, struct stm32h7_rcc_config);
 
+bool stm32h7_rcc_claim_early_clock(uint8_t bus_group,
+                                   uint32_t ll_bus_periph);
+void stm32h7_rcc_release_early_clock(uint8_t bus_group,
+                                     uint32_t ll_bus_periph);
+
 #ifdef __cplusplus
 }
 #endif

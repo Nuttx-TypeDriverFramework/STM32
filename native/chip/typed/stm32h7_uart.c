@@ -1,4 +1,4 @@
-/* STM32H7 family HAL/LL explicit split-ops (cpu/dma) Typed UART driver */
+/* STM32H7 family HAL/LL three-tier (Poll / Irq / Dma) Typed UART driver */
 #include <nuttx/config.h>
 #include <nuttx/irq.h>
 #include <nuttx/spinlock.h>
@@ -11,6 +11,7 @@
 #  include <arch/chip/stm32h7_dma.h>
 #endif
 #include <arch/chip/stm32h7_irq.h>
+#include <arch/chip/stm32h7_rcc.h>
 #include <arch/chip/stm32h7_uart.h>
 #include <arch/chip/stm32h7_uart_early.h>
 #include <arch/chip/stm32h7_variant.h>
@@ -46,8 +47,8 @@ typedef struct stm32h7_uart_port
   uint32_t                                 tx_sent;
   uint32_t                                 tx_step_len;
   uint8_t                                  data_bits;
-  bool                                     use_rx_dma;
-  bool                                     use_tx_dma;
+  bool                                     active_rx_dma;
+  bool                                     active_tx_dma;
   bool                                     tx_is_last_chunk;
   bool                                     tx_dma_done;
   bool                                     configured;
@@ -57,6 +58,19 @@ typedef struct stm32h7_uart_port
 } stm32h7_uart_port;
 
 static stm32h7_uart_port g_uart_ports[STM32H7_MAX_UART_PORTS];
+
+static inline bool deadline_expired(os_deadline deadline)
+{
+  if (deadline.monotonic_ns == 0u)
+    {
+      return true;
+    }
+  if (deadline.monotonic_ns == UINT64_MAX)
+    {
+      return false;
+    }
+  return os_typed_now_ns() >= deadline.monotonic_ns;
+}
 
 static bool has_rx_errors(UART_HandleTypeDef *huart)
 {
@@ -75,6 +89,7 @@ static void clear_rx_errors(UART_HandleTypeDef *huart)
 
 static void disable_rx_irqs(UART_HandleTypeDef *huart)
 {
+  __HAL_UART_DISABLE_IT(huart, UART_IT_RXFT);
   __HAL_UART_DISABLE_IT(huart, UART_IT_RXNE);
   __HAL_UART_DISABLE_IT(huart, UART_IT_IDLE);
   __HAL_UART_DISABLE_IT(huart, UART_IT_PE);
@@ -127,7 +142,7 @@ static void on_tx_dma_event(stm32h7_dma_listener *dma_self, uint32_t events)
   irqstate_t flags;
 
   flags = spin_lock_irqsave(&port->lock);
-  if (!port->tx_running || !port->use_tx_dma)
+  if (!port->tx_running || !port->active_tx_dma)
     {
       spin_unlock_irqrestore(&port->lock, flags);
       return;
@@ -195,14 +210,14 @@ static void on_uart_irq(os_irq_listener *irq_self)
       uint32_t rx_flags = 0u;
       bool notify_rx_dma = false;
       bool notify_rx_cpu = false;
-      bool use_rx_dma_snap = false;
+      bool active_rx_dma_snap = false;
 
       flags = spin_lock_irqsave(&port->lock);
 
       if (port->rx_running)
         {
-          use_rx_dma_snap = port->use_rx_dma;
-          if (use_rx_dma_snap)
+          active_rx_dma_snap = port->active_rx_dma;
+          if (active_rx_dma_snap)
             {
               bool err = has_rx_errors(huart);
               bool idle = __HAL_UART_GET_IT_SOURCE(huart, UART_IT_IDLE) != RESET &&
@@ -225,7 +240,8 @@ static void on_uart_irq(os_irq_listener *irq_self)
               while (pushed < STM32H7_RX_IRQ_BATCH)
                 {
                   bool err = has_rx_errors(huart);
-                  bool has_byte = __HAL_UART_GET_FLAG(huart, UART_FLAG_RXNE) != 0u;
+                  bool has_byte =
+                      LL_USART_IsActiveFlag_RXNE_RXFNE(huart->Instance) != 0u;
                   if (!err && !has_byte)
                     {
                       break;
@@ -250,7 +266,7 @@ static void on_uart_irq(os_irq_listener *irq_self)
 
               if (__HAL_UART_GET_IT_SOURCE(huart, UART_IT_IDLE) != RESET &&
                   __HAL_UART_GET_FLAG(huart, UART_FLAG_IDLE) &&
-                  !__HAL_UART_GET_FLAG(huart, UART_FLAG_RXNE))
+                  !LL_USART_IsActiveFlag_RXNE_RXFNE(huart->Instance))
                 {
                   __HAL_UART_CLEAR_IDLEFLAG(huart);
                   rx_flags |= OS_UART_RX_IDLE_END;
@@ -259,21 +275,30 @@ static void on_uart_irq(os_irq_listener *irq_self)
             }
         }
 
-      if (port->tx_running && !port->use_tx_dma &&
-          __HAL_UART_GET_IT_SOURCE(huart, UART_IT_TXE) != RESET &&
-          __HAL_UART_GET_FLAG(huart, UART_FLAG_TXE))
+      if (port->tx_running && !port->active_tx_dma &&
+          port->tx_sent < port->tx_len)
         {
-          while (port->tx_sent < port->tx_len &&
-                 __HAL_UART_GET_FLAG(huart, UART_FLAG_TXE))
-            {
-              LL_USART_TransmitData8(huart->Instance,
-                                     port->tx_buf[port->tx_sent++]);
-            }
+          bool tx_ready = port->hw_cfg->enable_fifo ?
+            (__HAL_UART_GET_IT_SOURCE(huart, UART_IT_TXFT) != RESET &&
+             __HAL_UART_GET_FLAG(huart, UART_FLAG_TXFT)) :
+            (__HAL_UART_GET_IT_SOURCE(huart, UART_IT_TXE) != RESET &&
+             __HAL_UART_GET_FLAG(huart, UART_FLAG_TXE));
 
-          if (port->tx_sent >= port->tx_len)
+          if (tx_ready)
             {
-              __HAL_UART_DISABLE_IT(huart, UART_IT_TXE);
-              __HAL_UART_ENABLE_IT(huart, UART_IT_TC);
+              while (port->tx_sent < port->tx_len &&
+                     LL_USART_IsActiveFlag_TXE_TXFNF(huart->Instance))
+                {
+                  LL_USART_TransmitData8(huart->Instance,
+                                         port->tx_buf[port->tx_sent++]);
+                }
+
+              if (port->tx_sent >= port->tx_len)
+                {
+                  __HAL_UART_DISABLE_IT(huart, UART_IT_TXFT);
+                  __HAL_UART_DISABLE_IT(huart, UART_IT_TXE);
+                  __HAL_UART_ENABLE_IT(huart, UART_IT_TC);
+                }
             }
         }
 
@@ -302,7 +327,7 @@ static void on_uart_irq(os_irq_listener *irq_self)
             }
         }
 
-      if (pushed < STM32H7_RX_IRQ_BATCH || use_rx_dma_snap)
+      if (pushed < STM32H7_RX_IRQ_BATCH || active_rx_dma_snap)
         {
           break;
         }
@@ -314,12 +339,46 @@ static void on_uart_irq(os_irq_listener *irq_self)
     }
 }
 
+static void uart_get_rcc_bus(const stm32h7_uart_port *port,
+                             uint8_t *out_bus_group,
+                             uint32_t *out_bus_periph)
+{
+  uint32_t i;
+
+  *out_bus_group  = 0u;
+  *out_bus_periph = 0u;
+
+  if (port == NULL || port->dev == NULL || port->dev->resources == NULL)
+    {
+      return;
+    }
+
+  for (i = 0u; i < port->dev->resource_count; i++)
+    {
+      const os_resource *r = &port->dev->resources[i];
+      if (r->kind == OS_RESOURCE_CLOCK &&
+          r->config != NULL &&
+          r->config_size >= sizeof(struct stm32h7_rcc_config))
+        {
+          const struct stm32h7_rcc_config *rcfg =
+              (const struct stm32h7_rcc_config *)(uintptr_t)r->config;
+          *out_bus_group  = (uint8_t)rcfg->bus_group;
+          *out_bus_periph = rcfg->ll_bus_periph;
+          return;
+        }
+    }
+}
+
 static os_result uart_configure(os_uart_backend *hw,
                                 const os_uart_line *line,
                                 os_uart_line *actual)
 {
   stm32h7_uart_port *port =
       OS_CONTAINER_OF(hw, stm32h7_uart_port, backend);
+  const os_uart_family_config_t *fam_cfg =
+      (port->dev != NULL) ?
+      (const os_uart_family_config_t *)(uintptr_t)port->dev->family_config :
+      NULL;
   uint32_t ker_hz;
   uint32_t div;
   uint32_t real_baud;
@@ -391,7 +450,9 @@ static os_result uart_configure(os_uart_backend *hw,
                                   UART_PARITY_NONE :
                                   line->parity == OS_UART_PARITY_EVEN ?
                                   UART_PARITY_EVEN : UART_PARITY_ODD;
-  port->hal.Init.Mode           = UART_MODE_TX_RX;
+  port->hal.Init.Mode           =
+      (fam_cfg != NULL && fam_cfg->rx_mode == OS_UART_RX_DISABLED) ?
+      UART_MODE_TX : UART_MODE_TX_RX;
   port->hal.Init.HwFlowCtl      = UART_HWCONTROL_NONE;
   port->hal.Init.OverSampling   = UART_OVERSAMPLING_16;
   port->hal.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
@@ -406,11 +467,11 @@ static os_result uart_configure(os_uart_backend *hw,
       if (port->hw_cfg->enable_fifo)
         {
           hal_rc = HAL_UARTEx_SetTxFifoThreshold(&port->hal,
-                                                 UART_TXFIFO_THRESHOLD_1_8);
+                                                 UART_TXFIFO_THRESHOLD_7_8);
           if (hal_rc == HAL_OK)
             {
               hal_rc = HAL_UARTEx_SetRxFifoThreshold(&port->hal,
-                                                     UART_RXFIFO_THRESHOLD_1_8);
+                                                     UART_RXFIFO_THRESHOLD_3_4);
             }
           if (hal_rc == HAL_OK)
             {
@@ -431,7 +492,7 @@ static os_result uart_configure(os_uart_backend *hw,
   if (hal_rc != HAL_OK)
     {
       stm32h7_early_uart_notify_driver_active(
-          (uintptr_t)port->hw_cfg->instance, false);
+          (uintptr_t)port->hw_cfg->instance, 0u, 0u, 0u, false, false);
       return UART_RES(OS_IO_ERROR);
     }
 
@@ -442,12 +503,118 @@ static os_result uart_configure(os_uart_backend *hw,
   actual->baudrate = real_baud;
   spin_unlock_irqrestore(&port->lock, flags);
 
-  stm32h7_early_uart_notify_driver_active((uintptr_t)port->hw_cfg->instance,
-                                          true);
+  {
+    uint8_t bus_group = 0u;
+    uint32_t bus_periph = 0u;
+    uart_get_rcc_bus(port, &bus_group, &bus_periph);
+    stm32h7_early_uart_notify_driver_active(
+        (uintptr_t)port->hw_cfg->instance,
+        real_baud,
+        bus_group,
+        bus_periph,
+        port->dev != NULL && os_platform_chosen_console() == port->dev,
+        true);
+  }
   return OS_RESULT_OK;
 }
 
-static os_result uart_rx_start_cpu(os_uart_backend *hw)
+static os_result uart_rx_poll(os_uart_backend *hw,
+                              uint8_t *buf,
+                              uint32_t cap,
+                              os_deadline deadline,
+                              const volatile bool *abort_flag,
+                              os_uart_rx_info *out)
+{
+  stm32h7_uart_port *port =
+      OS_CONTAINER_OF(hw, stm32h7_uart_port, backend);
+  USART_TypeDef *inst = port->hal.Instance;
+  uint32_t read_count = 0u;
+  uint32_t rx_flags = 0u;
+
+  if (out != NULL)
+    {
+      memset(out, 0, sizeof(*out));
+    }
+
+  if (buf == NULL || cap == 0u || out == NULL)
+    {
+      return UART_RES(OS_INVALID_ARGUMENT);
+    }
+
+  if (!port->configured || inst == NULL)
+    {
+      return UART_RES(OS_INVALID_CONTEXT);
+    }
+
+  if ((!LL_USART_IsActiveFlag_RXNE_RXFNE(inst) ||
+       LL_USART_IsActiveFlag_BUSY(inst)) &&
+      LL_USART_IsActiveFlag_IDLE(inst))
+    {
+      LL_USART_ClearFlag_IDLE(inst);
+    }
+
+  while (read_count < cap)
+    {
+      if (has_rx_errors(&port->hal))
+        {
+          clear_rx_errors(&port->hal);
+          rx_flags |= OS_UART_RX_ERROR;
+        }
+
+      if (LL_USART_IsActiveFlag_RXNE_RXFNE(inst))
+        {
+          uint8_t b = LL_USART_ReceiveData8(inst);
+          if (port->data_bits == 7u)
+            {
+              b &= 0x7Fu;
+            }
+          buf[read_count++] = b;
+          continue;
+        }
+
+      if (LL_USART_IsActiveFlag_BUSY(inst))
+        {
+          if (LL_USART_IsActiveFlag_IDLE(inst))
+            {
+              LL_USART_ClearFlag_IDLE(inst);
+            }
+        }
+      else if (read_count > 0u && LL_USART_IsActiveFlag_IDLE(inst))
+        {
+          LL_USART_ClearFlag_IDLE(inst);
+          if (!LL_USART_IsActiveFlag_RXNE_RXFNE(inst))
+            {
+              rx_flags |= OS_UART_RX_IDLE_END;
+              break;
+            }
+          continue;
+        }
+
+      if (abort_flag != NULL && *abort_flag)
+        {
+          out->bytes_read = read_count;
+          out->flags = rx_flags;
+          return UART_RES(OS_CANCELLED);
+        }
+
+      if (deadline_expired(deadline))
+        {
+          if (read_count > 0u)
+            {
+              break;
+            }
+          out->bytes_read = 0u;
+          out->flags = rx_flags;
+          return UART_RES(OS_TIMEOUT);
+        }
+    }
+
+  out->bytes_read = read_count;
+  out->flags = rx_flags;
+  return OS_RESULT_OK;
+}
+
+static os_result uart_rx_start_irq(os_uart_backend *hw)
 {
   stm32h7_uart_port *port =
       OS_CONTAINER_OF(hw, stm32h7_uart_port, backend);
@@ -462,10 +629,17 @@ static os_result uart_rx_start_cpu(os_uart_backend *hw)
   clear_rx_errors(&port->hal);
   __HAL_UART_CLEAR_IDLEFLAG(&port->hal);
   port->rx_ring_bytes = 0u;
-  port->use_rx_dma = false;
+  port->active_rx_dma = false;
   port->rx_running = true;
 
-  __HAL_UART_ENABLE_IT(&port->hal, UART_IT_RXNE);
+  if (port->hw_cfg->enable_fifo)
+    {
+      __HAL_UART_ENABLE_IT(&port->hal, UART_IT_RXFT);
+    }
+  else
+    {
+      __HAL_UART_ENABLE_IT(&port->hal, UART_IT_RXNE);
+    }
   __HAL_UART_ENABLE_IT(&port->hal, UART_IT_IDLE);
   if (port->hal.Init.Parity != UART_PARITY_NONE)
     {
@@ -527,7 +701,7 @@ static os_result uart_rx_start_dma(os_uart_backend *hw,
     }
 
   port->rx_ring_bytes = ring_bytes;
-  port->use_rx_dma = true;
+  port->active_rx_dma = true;
   port->rx_running = true;
   __HAL_UART_ENABLE_IT(&port->hal, UART_IT_IDLE);
   if (port->hal.Init.Parity != UART_PARITY_NONE)
@@ -546,7 +720,7 @@ static uint32_t uart_rx_write_index(os_uart_backend *hw)
       OS_CONTAINER_OF(hw, stm32h7_uart_port, backend);
   uint32_t ndtr;
 
-  if (!port->rx_running || !port->use_rx_dma || port->rx_ring_bytes == 0u)
+  if (!port->rx_running || !port->active_rx_dma || port->rx_ring_bytes == 0u)
     {
       return 0u;
     }
@@ -577,9 +751,9 @@ static os_result uart_rx_stop(os_uart_backend *hw)
 
   disable_rx_irqs(&port->hal);
   LL_USART_DisableDMAReq_RX(port->hal.Instance);
-  had_dma = port->use_rx_dma;
+  had_dma = port->active_rx_dma;
   port->rx_running = false;
-  port->use_rx_dma = false;
+  port->active_rx_dma = false;
   port->rx_ring_bytes = 0u;
   spin_unlock_irqrestore(&port->lock, flags);
 
@@ -595,7 +769,85 @@ static os_result uart_rx_stop(os_uart_backend *hw)
   return OS_RESULT_OK;
 }
 
-static os_result uart_tx_cpu(os_uart_backend *hw,
+static os_result uart_tx_poll(os_uart_backend *hw,
+                              const uint8_t *buf,
+                              uint32_t len,
+                              os_deadline deadline,
+                              const volatile bool *abort_flag,
+                              uint32_t *out_sent)
+{
+  stm32h7_uart_port *port =
+      OS_CONTAINER_OF(hw, stm32h7_uart_port, backend);
+  USART_TypeDef *inst = port->hal.Instance;
+  uint32_t i;
+
+  if (out_sent != NULL)
+    {
+      *out_sent = 0u;
+    }
+
+  if (out_sent == NULL || (len > 0u && buf == NULL))
+    {
+      return UART_RES(OS_INVALID_ARGUMENT);
+    }
+
+  if (!port->configured || inst == NULL)
+    {
+      return UART_RES(OS_INVALID_CONTEXT);
+    }
+
+  if (len == 0u)
+    {
+      return OS_RESULT_OK;
+    }
+
+  LL_USART_ClearFlag_TC(inst);
+
+  for (i = 0u; i < len; i++)
+    {
+      while (!LL_USART_IsActiveFlag_TXE_TXFNF(inst))
+        {
+          if (abort_flag != NULL && *abort_flag)
+            {
+              __HAL_UART_SEND_REQ(&port->hal, UART_TXDATA_FLUSH_REQUEST);
+              __HAL_UART_CLEAR_FLAG(&port->hal, UART_CLEAR_TCF);
+              *out_sent = i;
+              return UART_RES(OS_CANCELLED);
+            }
+          if (deadline_expired(deadline))
+            {
+              __HAL_UART_SEND_REQ(&port->hal, UART_TXDATA_FLUSH_REQUEST);
+              __HAL_UART_CLEAR_FLAG(&port->hal, UART_CLEAR_TCF);
+              *out_sent = i;
+              return UART_RES(OS_TIMEOUT);
+            }
+        }
+      LL_USART_TransmitData8(inst, buf[i]);
+    }
+
+  while (!LL_USART_IsActiveFlag_TC(inst))
+    {
+      if (abort_flag != NULL && *abort_flag)
+        {
+          __HAL_UART_SEND_REQ(&port->hal, UART_TXDATA_FLUSH_REQUEST);
+          __HAL_UART_CLEAR_FLAG(&port->hal, UART_CLEAR_TCF);
+          *out_sent = len;
+          return UART_RES(OS_CANCELLED);
+        }
+      if (deadline_expired(deadline))
+        {
+          __HAL_UART_SEND_REQ(&port->hal, UART_TXDATA_FLUSH_REQUEST);
+          __HAL_UART_CLEAR_FLAG(&port->hal, UART_CLEAR_TCF);
+          *out_sent = len;
+          return UART_RES(OS_TIMEOUT);
+        }
+    }
+
+  *out_sent = len;
+  return OS_RESULT_OK;
+}
+
+static os_result uart_tx_irq(os_uart_backend *hw,
                              const uint8_t *buf,
                              uint32_t len)
 {
@@ -619,12 +871,31 @@ static os_result uart_tx_cpu(os_uart_backend *hw,
   port->tx_len = len;
   port->tx_sent = 0u;
   port->tx_step_len = len;
-  port->use_tx_dma = false;
+  port->active_tx_dma = false;
   port->tx_is_last_chunk = true;
   port->tx_dma_done = false;
   port->tx_running = true;
   __HAL_UART_CLEAR_FLAG(&port->hal, UART_CLEAR_TCF);
-  __HAL_UART_ENABLE_IT(&port->hal, UART_IT_TXE);
+
+  while (port->tx_sent < port->tx_len &&
+         LL_USART_IsActiveFlag_TXE_TXFNF(port->hal.Instance))
+    {
+      LL_USART_TransmitData8(port->hal.Instance,
+                             port->tx_buf[port->tx_sent++]);
+    }
+
+  if (port->tx_sent >= port->tx_len)
+    {
+      __HAL_UART_ENABLE_IT(&port->hal, UART_IT_TC);
+    }
+  else if (port->hw_cfg->enable_fifo)
+    {
+      __HAL_UART_ENABLE_IT(&port->hal, UART_IT_TXFT);
+    }
+  else
+    {
+      __HAL_UART_ENABLE_IT(&port->hal, UART_IT_TXE);
+    }
   spin_unlock_irqrestore(&port->lock, flags);
   return OS_RESULT_OK;
 }
@@ -687,7 +958,7 @@ static os_result uart_tx_dma(os_uart_backend *hw,
       return rc;
     }
 
-  port->use_tx_dma = true;
+  port->active_tx_dma = true;
   port->tx_running = true;
   LL_USART_EnableDMAReq_TX(port->hal.Instance);
   spin_unlock_irqrestore(&port->lock, flags);
@@ -712,15 +983,16 @@ static uint32_t uart_tx_abort(os_uart_backend *hw)
       return 0u;
     }
 
+  __HAL_UART_DISABLE_IT(&port->hal, UART_IT_TXFT);
   __HAL_UART_DISABLE_IT(&port->hal, UART_IT_TXE);
   __HAL_UART_DISABLE_IT(&port->hal, UART_IT_TC);
   LL_USART_DisableDMAReq_TX(port->hal.Instance);
-  was_dma = port->use_tx_dma;
+  was_dma = port->active_tx_dma;
   dma_already_done = port->tx_dma_done;
   step_len = port->tx_step_len;
   partial = port->tx_sent;
   port->tx_running = false;
-  port->use_tx_dma = false;
+  port->active_tx_dma = false;
   spin_unlock_irqrestore(&port->lock, flags);
 
 #ifdef CONFIG_OS_DMA
@@ -761,7 +1033,7 @@ static os_result uart_shutdown(os_uart_backend *hw)
   if (port->hw_cfg != NULL && port->hw_cfg->instance != NULL)
     {
       stm32h7_early_uart_notify_driver_active(
-          (uintptr_t)port->hw_cfg->instance, false);
+          (uintptr_t)port->hw_cfg->instance, 0u, 0u, 0u, false, false);
     }
 
   if (was_configured && port->hal.Instance != NULL)
@@ -775,14 +1047,16 @@ static os_result uart_shutdown(os_uart_backend *hw)
 static const os_uart_backend_ops g_stm32h7_uart_ops =
 {
   .configure      = uart_configure,
-  .tx_cpu         = uart_tx_cpu,
+  .tx_poll        = uart_tx_poll,
+  .tx_irq         = uart_tx_irq,
 #ifdef CONFIG_OS_DMA
   .tx_dma         = uart_tx_dma,
 #else
   .tx_dma         = NULL,
 #endif
   .tx_abort       = uart_tx_abort,
-  .rx_start_cpu   = uart_rx_start_cpu,
+  .rx_poll        = uart_rx_poll,
+  .rx_start_irq   = uart_rx_start_irq,
 #ifdef CONFIG_OS_DMA
   .rx_start_dma   = uart_rx_start_dma,
   .rx_write_index = uart_rx_write_index,
@@ -798,8 +1072,11 @@ static os_result stm32h7_uart_probe(
     const os_device_desc *dev,
     const struct stm32h7_uart_driver_config *hw_cfg)
 {
+  const os_uart_family_config_t *fam_cfg;
   stm32h7_uart_port *port = NULL;
   os_uart_port *fport;
+  bool needs_irq;
+  bool irq_attached = false;
   os_result rc;
   uint32_t i;
 
@@ -808,6 +1085,29 @@ static os_result stm32h7_uart_probe(
     {
       return UART_RES(OS_INVALID_ARGUMENT);
     }
+
+  fam_cfg = (const os_uart_family_config_t *)(uintptr_t)dev->family_config;
+  if (fam_cfg == NULL)
+    {
+      return UART_RES(OS_CONFIG_CONFLICT);
+    }
+
+#ifdef CONFIG_OS_DMA
+  if ((fam_cfg->dma.tx_mode == OS_TRANSPORT_DMA && hw_cfg->tx_dma == NULL) ||
+      (fam_cfg->rx_mode != OS_UART_RX_DISABLED &&
+       fam_cfg->dma.rx_mode == OS_TRANSPORT_DMA &&
+       hw_cfg->rx_dma == NULL))
+    {
+      return UART_RES(OS_CONFIG_CONFLICT);
+    }
+#else
+  if (fam_cfg->dma.tx_mode == OS_TRANSPORT_DMA ||
+      (fam_cfg->rx_mode != OS_UART_RX_DISABLED &&
+       fam_cfg->dma.rx_mode == OS_TRANSPORT_DMA))
+    {
+      return UART_RES(OS_UNSUPPORTED);
+    }
+#endif
 
   for (i = 0u; i < STM32H7_MAX_UART_PORTS; i++)
     {
@@ -842,20 +1142,32 @@ static os_result stm32h7_uart_probe(
   port->hal.Instance        = hw_cfg->instance;
 
   disable_rx_irqs(&port->hal);
+  __HAL_UART_DISABLE_IT(&port->hal, UART_IT_TXFT);
   __HAL_UART_DISABLE_IT(&port->hal, UART_IT_TXE);
   __HAL_UART_DISABLE_IT(&port->hal, UART_IT_TC);
 
-  rc = os_device_irq_attach(dev, 0u, &port->irq_listener);
-  if (rc.code != OS_OK)
+  needs_irq = fam_cfg->dma.tx_mode != OS_TRANSPORT_POLL ||
+              (fam_cfg->rx_mode != OS_UART_RX_DISABLED &&
+               fam_cfg->dma.rx_mode != OS_TRANSPORT_POLL);
+  if (needs_irq)
     {
-      return rc;
+      rc = os_device_irq_attach(dev, 0u, &port->irq_listener);
+      if (rc.code != OS_OK)
+        {
+          memset(port, 0, sizeof(*port));
+          return rc;
+        }
+      irq_attached = true;
     }
 
   fport = os_uart_backend_register(dev, &port->backend);
   if (fport == NULL)
     {
       /* H9: Roll back attached NVIC handler if family registration fails */
-      stm32h7_irq_detach(hw_cfg->irqn);
+      if (irq_attached)
+        {
+          stm32h7_irq_detach(hw_cfg->irqn);
+        }
       memset(port, 0, sizeof(*port));
       return UART_RES(OS_CONFIG_CONFLICT);
     }

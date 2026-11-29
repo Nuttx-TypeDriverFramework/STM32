@@ -1,4 +1,4 @@
-/* STM32H7 family HAL/LL explicit split-ops (cpu/dma) Typed SPI master driver */
+/* STM32H7 family HAL/LL three-tier (Poll / Irq / Dma) Typed SPI master driver */
 #include <nuttx/config.h>
 #include <nuttx/irq.h>
 #include <nuttx/spinlock.h>
@@ -57,6 +57,19 @@ typedef struct stm32h7_spi_port
 } stm32h7_spi_port;
 
 static stm32h7_spi_port g_spi_ports[STM32H7_MAX_SPI_PORTS];
+
+static inline bool deadline_expired(os_deadline deadline)
+{
+  if (deadline.monotonic_ns == 0u)
+    {
+      return true;
+    }
+  if (deadline.monotonic_ns == UINT64_MAX)
+    {
+      return false;
+    }
+  return os_typed_now_ns() >= deadline.monotonic_ns;
+}
 
 static void clear_all_spi_flags(SPI_TypeDef *spix)
 {
@@ -498,7 +511,9 @@ static os_result stm32h7_spi_configure(os_spi_backend *hw,
   clear_all_spi_flags(port->hal.Instance);
 
 #ifdef CONFIG_OS_DMA
-  if (fam_cfg != NULL && fam_cfg->dma.use_tx_dma && fam_cfg->dma.use_rx_dma)
+  if (fam_cfg != NULL &&
+      fam_cfg->dma.tx_mode == OS_TRANSPORT_DMA &&
+      fam_cfg->dma.rx_mode == OS_TRANSPORT_DMA)
     {
       os_result res = os_device_dma_token(port->dev, 0u, &port->rx_dma_tok);
       if (res.code != OS_OK)
@@ -544,7 +559,146 @@ static os_result stm32h7_spi_set_cs(os_spi_backend *hw,
       port_index, line, (active == active_high));
 }
 
-static os_result stm32h7_spi_xfer_cpu(os_spi_backend *hw,
+static os_result stm32h7_spi_xfer_poll(os_spi_backend *hw,
+                                       const uint8_t *tx_buf,
+                                       uint8_t *rx_buf,
+                                       uint32_t len,
+                                       os_deadline deadline,
+                                       const volatile bool *abort_flag)
+{
+  stm32h7_spi_port *port = OS_CONTAINER_OF(hw, stm32h7_spi_port, backend);
+  SPI_TypeDef *spix = port->hal.Instance;
+  uint32_t offset = 0u;
+  os_result res = OS_RESULT_OK;
+  irqstate_t flags;
+
+  if (len == 0u || (tx_buf == NULL && rx_buf == NULL))
+    {
+      return SPI_HW_RES(OS_INVALID_ARGUMENT);
+    }
+
+  if (!port->configured || spix == NULL)
+    {
+      return SPI_HW_RES(OS_INVALID_CONTEXT);
+    }
+
+  flags = spin_lock_irqsave(&port->lock);
+  if (port->xfer_active)
+    {
+      spin_unlock_irqrestore(&port->lock, flags);
+      return SPI_HW_RES(OS_BUSY);
+    }
+  port->active_is_dma = false;
+  port->xfer_active = true;
+  spin_unlock_irqrestore(&port->lock, flags);
+
+  while (offset < len)
+    {
+      uint32_t rem = len - offset;
+      uint32_t chunk = rem > STM32H7_SPI_MAX_TSIZE ? STM32H7_SPI_MAX_TSIZE : rem;
+      uint32_t tx_idx = 0u;
+      uint32_t rx_idx = 0u;
+
+      LL_SPI_Disable(spix);
+      LL_SPI_DisableDMAReq_TX(spix);
+      LL_SPI_DisableDMAReq_RX(spix);
+      disable_all_spi_irqs(spix);
+      clear_all_spi_flags(spix);
+      LL_SPI_SetTransferSize(spix, chunk);
+      LL_SPI_Enable(spix);
+      LL_SPI_StartMasterTransfer(spix);
+
+      while (rx_idx < chunk)
+        {
+          bool progressed = false;
+
+          if (LL_SPI_IsActiveFlag_OVR(spix) ||
+              LL_SPI_IsActiveFlag_UDR(spix) ||
+              LL_SPI_IsActiveFlag_FRE(spix) ||
+              LL_SPI_IsActiveFlag_MODF(spix))
+            {
+              res = SPI_HW_RES(OS_IO_ERROR);
+              goto cleanup;
+            }
+
+          while (LL_SPI_IsActiveFlag_RXP(spix) && rx_idx < chunk)
+            {
+              uint8_t rx_byte = LL_SPI_ReceiveData8(spix);
+              if (rx_buf != NULL)
+                {
+                  rx_buf[offset + rx_idx] = rx_byte;
+                }
+              rx_idx++;
+              progressed = true;
+            }
+
+          /* Cap in-flight TX lead to < 8 bytes (SPI4/5/6 FIFO depth = 8B) so
+           * preemption by ISRs or higher-priority threads never causes OVR.
+           */
+          while (tx_idx < chunk &&
+                 (tx_idx - rx_idx) < 8u &&
+                 LL_SPI_IsActiveFlag_TXP(spix))
+            {
+              uint8_t tx_byte =
+                  tx_buf != NULL ? tx_buf[offset + tx_idx] : 0xFFu;
+              LL_SPI_TransmitData8(spix, tx_byte);
+              tx_idx++;
+              progressed = true;
+            }
+
+          if (!progressed)
+            {
+              if (abort_flag != NULL && *abort_flag)
+                {
+                  res = SPI_HW_RES(OS_CANCELLED);
+                  goto cleanup;
+                }
+              if (deadline_expired(deadline))
+                {
+                  res = SPI_HW_RES(OS_TIMEOUT);
+                  goto cleanup;
+                }
+            }
+        }
+
+      while (!LL_SPI_IsActiveFlag_EOT(spix))
+        {
+          if (LL_SPI_IsActiveFlag_OVR(spix) ||
+              LL_SPI_IsActiveFlag_UDR(spix) ||
+              LL_SPI_IsActiveFlag_FRE(spix) ||
+              LL_SPI_IsActiveFlag_MODF(spix))
+            {
+              res = SPI_HW_RES(OS_IO_ERROR);
+              goto cleanup;
+            }
+          if (abort_flag != NULL && *abort_flag)
+            {
+              res = SPI_HW_RES(OS_CANCELLED);
+              goto cleanup;
+            }
+          if (deadline_expired(deadline))
+            {
+              res = SPI_HW_RES(OS_TIMEOUT);
+              goto cleanup;
+            }
+        }
+
+      LL_SPI_Disable(spix);
+      clear_all_spi_flags(spix);
+      offset += chunk;
+    }
+
+cleanup:
+  flags = spin_lock_irqsave(&port->lock);
+  LL_SPI_Disable(spix);
+  clear_all_spi_flags(spix);
+  port->xfer_active = false;
+  port->active_is_dma = false;
+  spin_unlock_irqrestore(&port->lock, flags);
+  return res;
+}
+
+static os_result stm32h7_spi_xfer_irq(os_spi_backend *hw,
                                       const uint8_t *tx_buf,
                                       uint8_t *rx_buf,
                                       uint32_t len)
@@ -717,7 +871,8 @@ static const os_spi_backend_ops g_stm32h7_spi_ops =
 {
   .configure = stm32h7_spi_configure,
   .set_cs    = stm32h7_spi_set_cs,
-  .xfer_cpu  = stm32h7_spi_xfer_cpu,
+  .xfer_poll = stm32h7_spi_xfer_poll,
+  .xfer_irq  = stm32h7_spi_xfer_irq,
 #ifdef CONFIG_OS_DMA
   .xfer_dma  = stm32h7_spi_xfer_dma,
 #else
@@ -733,6 +888,7 @@ static os_result stm32h7_spi_probe(
 {
   const os_spi_family_config_t *fam_cfg;
   stm32h7_spi_port *port = NULL;
+  bool irq_attached = false;
   os_result res;
   uint32_t i;
 
@@ -779,7 +935,8 @@ static os_result stm32h7_spi_probe(
 #ifdef CONFIG_OS_DMA
   port->rx_dma_listener.on_dma_event = on_spi_rx_dma_event;
   port->tx_dma_listener.on_dma_event = on_spi_tx_dma_event;
-  if (fam_cfg->dma.use_tx_dma && fam_cfg->dma.use_rx_dma)
+  if (fam_cfg->dma.tx_mode == OS_TRANSPORT_DMA ||
+      fam_cfg->dma.rx_mode == OS_TRANSPORT_DMA)
     {
       if (cfg->rx_dma == NULL || cfg->tx_dma == NULL)
         {
@@ -788,25 +945,33 @@ static os_result stm32h7_spi_probe(
         }
     }
 #else
-  if (fam_cfg->dma.use_tx_dma || fam_cfg->dma.use_rx_dma)
+  if (fam_cfg->dma.tx_mode == OS_TRANSPORT_DMA ||
+      fam_cfg->dma.rx_mode == OS_TRANSPORT_DMA)
     {
       memset(port, 0, sizeof(*port));
       return SPI_HW_RES(OS_UNSUPPORTED);
     }
 #endif
 
-  res = os_device_irq_attach(dev, 0u, &port->irq_listener);
-  if (res.code != OS_OK)
+  if (fam_cfg->dma.tx_mode != OS_TRANSPORT_POLL)
     {
-      memset(port, 0, sizeof(*port));
-      return res;
+      res = os_device_irq_attach(dev, 0u, &port->irq_listener);
+      if (res.code != OS_OK)
+        {
+          memset(port, 0, sizeof(*port));
+          return res;
+        }
+      irq_attached = true;
     }
 
   port->family_bus = os_spi_backend_register(dev, &port->backend);
   if (port->family_bus == NULL)
     {
       /* H9: roll back IRQ attach on probe failure */
-      stm32h7_irq_detach(cfg->irqn);
+      if (irq_attached)
+        {
+          stm32h7_irq_detach(cfg->irqn);
+        }
       memset(port, 0, sizeof(*port));
       return SPI_HW_RES(OS_CONFIG_CONFLICT);
     }

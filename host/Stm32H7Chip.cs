@@ -55,6 +55,39 @@ public sealed partial class PartSelection : IChip, INuttXChipSymbols
 
     public IReadOnlyList<IProviderNode> Providers => Stm32H7Providers.All;
 
+    public IReadOnlyList<CObjectDecl> BuildFirmwareObjects(
+        IPlatform mainPlatform,
+        IReadOnlyList<IDeviceNode> firmwareDevices)
+    {
+        ArgumentNullException.ThrowIfNull(mainPlatform);
+        ArgumentNullException.ThrowIfNull(firmwareDevices);
+
+        var objects = new List<CObjectDecl>(2);
+        if (mainPlatform.Clock is Stm32H7ClockPlanAdapter clkAdapter)
+        {
+            clkAdapter.ValidateCompatibleFirmwareDevices(mainPlatform.Devices, firmwareDevices);
+        }
+
+        if (mainPlatform.Clock.BuildFirmwareObject(mainPlatform.Devices) is { } clkObj)
+        {
+            objects.Add(clkObj);
+        }
+
+        if (!string.IsNullOrWhiteSpace(mainPlatform.Chosen.Console))
+        {
+            string consoleRef = mainPlatform.Chosen.Console.Trim();
+            var consoleNode = mainPlatform.Devices.FirstOrDefault(
+                d => string.Equals(d.Name, consoleRef, StringComparison.Ordinal));
+            if (consoleNode is Stm32H7UartNode consoleUart &&
+                consoleUart.BuildEarlyUartObject() is { } earlyUartObj)
+            {
+                objects.Add(earlyUartObj);
+            }
+        }
+
+        return objects;
+    }
+
     public IReadOnlyList<NuttXConfigSymbol> GetConfigSymbols(BoardDefinition board)
     {
         ArgumentNullException.ThrowIfNull(board);

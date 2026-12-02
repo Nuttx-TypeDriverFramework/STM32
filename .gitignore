@@ -4,4 +4,6 @@ CMakeCache.txt
 CMakeFiles/
 bin/
 obj/
-/hal/STM32H7xx_HAL_Driver/*_User_Manual.chm
+__pycache__/
+*.pyc
+*_wpftmp.csproj

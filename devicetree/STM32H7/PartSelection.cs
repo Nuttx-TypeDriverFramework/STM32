@@ -8,6 +8,7 @@ internal sealed record ChipPinData(string Name, int PhysicalPosition, string[] S
 public enum Pll1ClockSource { HseCrystal, Hsi }
 public enum SystemClockSource { Pll1P, Hsi }
 public enum UartClockSource { Pclk2, Hsi, Pclk1 }
+public enum SdmmcClockSource { None = 0, Pll1Q = 1, Pll2R = 2 }
 
 public abstract class Stm32H7ClockPlan
 {
@@ -18,11 +19,14 @@ public abstract class Stm32H7ClockPlan
     public abstract uint Apb2Divider { get; init; }
     public abstract uint Apb3Divider { get; init; }
     public abstract uint Apb4Divider { get; init; }
+    public virtual uint SdmmcKerHz => 0u;
 
     public abstract void Validate();
     public abstract uint UartKernelHz(UartPeripheral instance, UartClockSource source);
     public virtual uint SpiKernelHz(SPIPeripheral instance) =>
         throw new InvalidDataException($"OSCFG_CLOCK: unsupported SPI kernel clock for {instance.Name}");
+    public virtual uint SdmmcKernelHz(SDMMCPeripheral instance) =>
+        throw new InvalidDataException($"OSCFG_CLOCK: unsupported SDMMC kernel clock for {instance.Name}");
     public abstract IReadOnlyDictionary<string, string> HalFields(
         IEnumerable<(UartPeripheral Instance, UartClockSource Source)> selection);
 }

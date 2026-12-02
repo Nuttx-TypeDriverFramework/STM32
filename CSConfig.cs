@@ -6,8 +6,10 @@ internal sealed class Stm32H7DriversMenu : Menu
 {
     public Config<bool> Stm32h7Uart { get; private set; } = null!;
     public Config<bool> Stm32h7Spi { get; private set; } = null!;
+    public Config<bool> Stm32h7Sdmmc { get; private set; } = null!;
     public Config<bool> Stm32h7UartDebug { get; private set; } = null!;
     public Config<bool> Stm32h7SpiDebug { get; private set; } = null!;
+    public Config<bool> Stm32h7SdmmcDebug { get; private set; } = null!;
 
     internal Stm32H7DriversMenu()
     {
@@ -17,6 +19,9 @@ internal sealed class Stm32H7DriversMenu : Menu
                 .Default(false);
 
             Stm32h7Spi = this.Config<bool>("STM32H7_SPI")
+                .Default(false);
+
+            Stm32h7Sdmmc = this.Config<bool>("STM32H7_SDMMC")
                 .Default(false);
 
             if (Stm32h7Uart.Value)
@@ -33,6 +38,14 @@ internal sealed class Stm32H7DriversMenu : Menu
                     .Prompt("STM32H7 typed SPI diagnostic counters")
                     .Default(false)
                     .Help("Optional software tuning flag visible only when STM32H7_SPI is included by board.cs.");
+            }
+
+            if (Stm32h7Sdmmc.Value)
+            {
+                Stm32h7SdmmcDebug = this.Config<bool>("STM32H7_SDMMC_DEBUG")
+                    .Prompt("STM32H7 typed SDMMC diagnostic counters")
+                    .Default(false)
+                    .Help("Optional software tuning flag visible only when STM32H7_SDMMC is included by board.cs.");
             }
         }
     }

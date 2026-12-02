@@ -22,6 +22,17 @@
    (UINT64_C(1) << STM32H7_SDMMC2_IDMA_MASTER_ID) | \
    (UINT64_C(1) << STM32H7_ETH_DMA_MASTER_ID))
 
+/* Lock C <-> C# PartSelection (Stm32H7Chip.cs) RM0468 Table 6 master IDs */
+_Static_assert(STM32H7_CPU_MASTER_ID         == 1u, "CPU MasterId mismatch");
+_Static_assert(STM32H7_DMA1_MASTER_ID        == 2u, "DMA1 MasterId mismatch");
+_Static_assert(STM32H7_DMA2_MASTER_ID        == 3u, "DMA2 MasterId mismatch");
+_Static_assert(STM32H7_BDMA_MASTER_ID        == 4u, "BDMA MasterId mismatch");
+_Static_assert(STM32H7_MDMA_MASTER_ID        == 5u, "MDMA MasterId mismatch");
+_Static_assert(STM32H7_SDMMC1_IDMA_MASTER_ID == 6u, "SDMMC1 IDMA MasterId mismatch");
+_Static_assert(STM32H7_SDMMC2_IDMA_MASTER_ID == 7u, "SDMMC2 IDMA MasterId mismatch");
+_Static_assert(STM32H7_ETH_DMA_MASTER_ID     == 8u, "ETH DMA MasterId mismatch");
+_Static_assert(STM32H7_DCACHE_LINE_BYTES     == 32u, "Cortex-M7 cache line mismatch");
+
 #ifdef CONFIG_OS_DMA
 /* ADR-005 §1 & §3.2: All-Cacheable bounce pool in standard AXI SRAM (.bss),
  * isolated on 32B cache-line boundaries with explicit D-Cache Clean/Invalidate.

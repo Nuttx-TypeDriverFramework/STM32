@@ -30,7 +30,7 @@ public sealed partial class PartSelection : IChip, INuttXChipSymbols
     private const ulong Sdmmc2IdmaMask = 1UL << (int)Sdmmc2IdmaMasterId;
     private const ulong EthDmaMask = 1UL << (int)EthDmaMasterId;
 
-    private const ulong FlashMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc1IdmaMask;
+    private const ulong FlashMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc1IdmaMask | Sdmmc2IdmaMask;
     private const ulong AxiSramMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc1IdmaMask | Sdmmc2IdmaMask | EthDmaMask;
     private const ulong D2SramMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc2IdmaMask | EthDmaMask;
     private const ulong D3SramMastersMask = BdmaMask | MdmaMask;
@@ -65,7 +65,10 @@ public sealed partial class PartSelection : IChip, INuttXChipSymbols
         var objects = new List<CObjectDecl>(2);
         if (mainPlatform.Clock is Stm32H7ClockPlanAdapter clkAdapter)
         {
-            clkAdapter.ValidateCompatibleFirmwareDevices(mainPlatform.Devices, firmwareDevices);
+            clkAdapter.ValidateCompatibleFirmwareDevices(
+                mainPlatform.Devices,
+                firmwareDevices,
+                mainPlatform.Firmware.AlsoSupport);
         }
 
         if (mainPlatform.Clock.BuildFirmwareObject(mainPlatform.Devices) is { } clkObj)

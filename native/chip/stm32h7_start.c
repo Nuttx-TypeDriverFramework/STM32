@@ -557,6 +557,18 @@ static uint32_t hal_pll2_p_hz(void)
   return pll2.PLL2_P_Frequency;
 }
 
+static uint32_t hal_pll2_r_hz(void)
+{
+  PLL2_ClocksTypeDef pll2;
+  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL2RDY))
+    {
+      return 0u;
+    }
+
+  HAL_RCCEx_GetPLL2ClockFreq(&pll2);
+  return pll2.PLL2_R_Frequency;
+}
+
 static uint32_t hal_pll3_p_hz(void)
 {
   PLL3_ClocksTypeDef pll3;
@@ -718,6 +730,25 @@ uint32_t stm32h7_periph_clock_hz(uint64_t hal_periph_clk)
           case RCC_SPI6CLKSOURCE_HSE:
             return __HAL_RCC_GET_FLAG(RCC_FLAG_HSERDY) ?
                    (uint32_t)HSE_VALUE : 0u;
+          default:
+            return 0u;
+        }
+    }
+
+  if (hal_periph_clk == RCC_PERIPHCLK_SDMMC)
+    {
+#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
+      if (g_stm32h7_clock_config.sdmmc_source == STM32H7_SDMMC_CLK_NONE)
+        {
+          return 0u;
+        }
+#endif
+      switch (__HAL_RCC_GET_SDMMC_SOURCE())
+        {
+          case RCC_SDMMCCLKSOURCE_PLL:
+            return hal_pll1_q_hz();
+          case RCC_SDMMCCLKSOURCE_PLL2:
+            return hal_pll2_r_hz();
           default:
             return 0u;
         }

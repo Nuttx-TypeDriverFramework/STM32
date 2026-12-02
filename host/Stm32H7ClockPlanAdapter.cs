@@ -37,7 +37,8 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
         (Plan is H723ClockPlan h723 &&
             (h723.CpuDivider == 0 ||
              h723.AhbDivider == 0 ||
-             (h723.SystemSource == SystemClockSource.Pll1P && (h723.Pll1M == 0 || h723.Pll1P == 0))));
+             (h723.SystemSource == SystemClockSource.Pll1P && (h723.Pll1M == 0 || h723.Pll1P == 0)) ||
+             (h723.SdmmcSource == SdmmcClockSource.Pll2R && (h723.Pll2M == 0 || h723.Pll2R == 0))));
 
     internal static string StripOscfgPrefix(string message)
     {
@@ -81,14 +82,36 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
 
     internal void ValidateCompatibleFirmwareDevices(
         IReadOnlyList<IDeviceNode> mainDevices,
-        IReadOnlyList<IDeviceNode> allFirmwareDevices)
+        IReadOnlyList<IDeviceNode> allFirmwareDevices,
+        IReadOnlyList<DriverSupport>? alsoSupport = null)
     {
         ArgumentNullException.ThrowIfNull(mainDevices);
         ArgumentNullException.ThrowIfNull(allFirmwareDevices);
 
+        bool zeroDiv = HasZeroDivider();
         var (usart16910Mux, usart234578Mux, lpuart1Mux) = ResolveEffectiveMuxes(mainDevices, enforceConsistency: true);
         foreach (var dev in allFirmwareDevices)
         {
+            if (dev is Stm32H7SdmmcNode sdmmc)
+            {
+                if (!zeroDiv)
+                {
+                    uint fwSdmmcHz = Plan.SdmmcKernelHz(sdmmc.Instance);
+                    if (fwSdmmcHz == 0u)
+                    {
+                        throw new InvalidDataException(
+                            $"{FormatDeviceLoc(sdmmc.Source)} OSCFG_CLOCK_CONFLICT: SDMMC '{sdmmc.Name}' ({sdmmc.Instance.Name}) requires an enabled firmware SDMMC kernel clock (SdmmcSource = Pll1Q or Pll2R), got 0 Hz.");
+                    }
+                    uint devSdmmcHz = sdmmc.Clock.HasZeroDivider() ? fwSdmmcHz : sdmmc.Clock.Plan.SdmmcKernelHz(sdmmc.Instance);
+                    if (devSdmmcHz != fwSdmmcHz)
+                    {
+                        throw new InvalidDataException(
+                            $"{FormatDeviceLoc(sdmmc.Source)} OSCFG_CLOCK_CONFLICT: SDMMC '{sdmmc.Name}' ({sdmmc.Instance.Name}) expects kernel clock {devSdmmcHz} Hz, which conflicts with firmware SDMMC clock {fwSdmmcHz} Hz compiled from the main board.");
+                    }
+                }
+                continue;
+            }
+
             if (dev is not Stm32H7UartNode uart)
                 continue;
 
@@ -119,6 +142,22 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
                 }
             }
         }
+
+        if (!zeroDiv && alsoSupport is not null)
+        {
+            foreach (var sup in alsoSupport)
+            {
+                if (sup?.Driver?.ConfigSymbol == "STM32H7_SDMMC")
+                {
+                    uint fwSdmmcHz = Plan.SdmmcKerHz;
+                    if (fwSdmmcHz == 0u)
+                    {
+                        throw new InvalidDataException(
+                            $"{FormatDeviceLoc(Source)} OSCFG_CLOCK_CONFLICT: Firmware.AlsoSupport includes STM32H7_SDMMC, which requires an enabled firmware SDMMC kernel clock (SdmmcSource = Pll1Q or Pll2R), got 0 Hz.");
+                    }
+                }
+            }
+        }
     }
 
     private CStruct BuildClockStruct(uint muxFlags)
@@ -131,6 +170,12 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
         uint pllM = 0u;
         uint pllN = 0u;
         uint pllP = 0u;
+        uint pll2M = Plan is H723ClockPlan h7P2M ? h7P2M.Pll2M : 0u;
+        uint pll2N = Plan is H723ClockPlan h7P2N ? h7P2N.Pll2N : 0u;
+        uint pll2R = Plan is H723ClockPlan h7P2R ? h7P2R.Pll2R : 0u;
+        SdmmcClockSource sdmmcSrc = Plan is H723ClockPlan h7Sd && Enum.IsDefined(h7Sd.SdmmcSource)
+            ? h7Sd.SdmmcSource
+            : SdmmcClockSource.None;
         string pllSrcMacro = "RCC_PLLSOURCE_HSI";
         ulong pllSrcVal = 0UL;
         string sysSrcMacro = "RCC_SYSCLKSOURCE_HSI";
@@ -173,6 +218,13 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
             }
         }
 
+        CIdent sdmmcSrcVal = sdmmcSrc switch
+        {
+            SdmmcClockSource.Pll1Q => new CIdent("STM32H7_SDMMC_CLK_PLL1Q", VariantHeader, 1UL, CIntKind.U32),
+            SdmmcClockSource.Pll2R => new CIdent("STM32H7_SDMMC_CLK_PLL2R", VariantHeader, 2UL, CIntKind.U32),
+            _ => new CIdent("STM32H7_SDMMC_CLK_NONE", VariantHeader, 0UL, CIntKind.U32)
+        };
+
         CValue muxVal = muxFlags switch
         {
             0u => new CIdent("STM32H7_CLOCK_MUX_NONE", VariantHeader, 0UL, CIntKind.U32),
@@ -197,8 +249,12 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
                 new CField("pll1_m", new CInt(pllM, CIntKind.U32)),
                 new CField("pll1_n", new CInt(pllN, CIntKind.U32)),
                 new CField("pll1_p", new CInt(pllP, CIntKind.U32)),
+                new CField("pll2_m", new CInt(pll2M, CIntKind.U32)),
+                new CField("pll2_n", new CInt(pll2N, CIntKind.U32)),
+                new CField("pll2_r", new CInt(pll2R, CIntKind.U32)),
                 new CField("pll_source", new CIdent(pllSrcMacro, HalRccHeader, pllSrcVal, CIntKind.U32)),
                 new CField("sysclk_source", new CIdent(sysSrcMacro, HalRccHeader, sysSrcVal, CIntKind.U32)),
+                new CField("sdmmc_source", sdmmcSrcVal),
                 new CField("vos_scale", new CIdent(vosMacro, HalPwrExHeader, vosVal, CIntKind.U32)),
                 new CField("mux_flags", muxVal),
             ]);

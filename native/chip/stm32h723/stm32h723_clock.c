@@ -26,6 +26,9 @@ enum h723_clock_stage
 };
 
 static volatile enum h723_clock_stage g_clock_failure;
+static RCC_OscInitTypeDef g_osc_init;
+static RCC_ClkInitTypeDef g_clk_init;
+static RCC_PeriphCLKInitTypeDef g_periph_init;
 
 static __attribute__((noreturn)) void clock_failed(enum h723_clock_stage stage)
 {
@@ -210,31 +213,30 @@ static void compute_flash_timing(uint32_t vos_scale,
 
 uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
 {
-  RCC_OscInitTypeDef osc_init;
-  RCC_ClkInitTypeDef clk_init;
-  RCC_PeriphCLKInitTypeDef periph_init;
   uint32_t timeout;
   uint32_t flash_latency = FLASH_LATENCY_DEFAULT;
   uint32_t flash_delay = FLASH_PROGRAMMING_DELAY_2;
   uint32_t hz;
+  bool use_pll1;
+  bool use_pll2;
 
   /* Park SYSCLK on HSI before reconfiguring inherited PLLs */
   if (__HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI)
     {
-      memset(&osc_init, 0, sizeof(osc_init));
-      memset(&clk_init, 0, sizeof(clk_init));
-      osc_init.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-      osc_init.HSIState = RCC_HSI_DIV1;
-      osc_init.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-      osc_init.PLL.PLLState = RCC_PLL_NONE;
-      if (HAL_RCC_OscConfig(&osc_init) != HAL_OK)
+      memset(&g_osc_init, 0, sizeof(g_osc_init));
+      memset(&g_clk_init, 0, sizeof(g_clk_init));
+      g_osc_init.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+      g_osc_init.HSIState = RCC_HSI_DIV1;
+      g_osc_init.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+      g_osc_init.PLL.PLLState = RCC_PLL_NONE;
+      if (HAL_RCC_OscConfig(&g_osc_init) != HAL_OK)
         {
           clock_failed(CLOCK_STAGE_SAFE_HSI);
         }
 
-      clk_init.ClockType = RCC_CLOCKTYPE_SYSCLK;
-      clk_init.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
-      if (HAL_RCC_ClockConfig(&clk_init, FLASH_LATENCY_DEFAULT) != HAL_OK)
+      g_clk_init.ClockType = RCC_CLOCKTYPE_SYSCLK;
+      g_clk_init.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+      if (HAL_RCC_ClockConfig(&g_clk_init, FLASH_LATENCY_DEFAULT) != HAL_OK)
         {
           clock_failed(CLOCK_STAGE_SAFE_HSI);
         }
@@ -257,8 +259,8 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
   __HAL_RCC_PLL3_DISABLE();
   timeout = 1000000u;
   while (__HAL_RCC_GET_FLAG(RCC_FLAG_PLLRDY) ||
-         __HAL_RCC_GET_FLAG(RCC_FLAG_PLL2RDY) ||
-         __HAL_RCC_GET_FLAG(RCC_FLAG_PLL3RDY))
+        __HAL_RCC_GET_FLAG(RCC_FLAG_PLL2RDY) ||
+        __HAL_RCC_GET_FLAG(RCC_FLAG_PLL3RDY))
     {
       if (--timeout == 0u)
         {
@@ -272,18 +274,20 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
       clock_failed(CLOCK_STAGE_VOS);
     }
 
-  memset(&osc_init, 0, sizeof(osc_init));
-  osc_init.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-  osc_init.HSIState = RCC_HSI_DIV1;
-  osc_init.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-  if (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK &&
-      cfg->pll_source == RCC_PLLSOURCE_HSE)
+  use_pll1 = (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK);
+  use_pll2 = (cfg->sdmmc_source == STM32H7_SDMMC_CLK_PLL2R);
+
+  memset(&g_osc_init, 0, sizeof(g_osc_init));
+  g_osc_init.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  g_osc_init.HSIState = RCC_HSI_DIV1;
+  g_osc_init.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  if ((use_pll1 || use_pll2) && cfg->pll_source == RCC_PLLSOURCE_HSE)
     {
-      osc_init.OscillatorType |= RCC_OSCILLATORTYPE_HSE;
-      osc_init.HSEState = RCC_HSE_ON;
+      g_osc_init.OscillatorType |= RCC_OSCILLATORTYPE_HSE;
+      g_osc_init.HSEState = RCC_HSE_ON;
     }
 
-  if (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK)
+  if (use_pll1)
     {
       uint32_t pll_in_hz =
           (cfg->pll_source == RCC_PLLSOURCE_HSE ?
@@ -301,28 +305,28 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
           pll_q = 128u;
         }
 
-      osc_init.PLL.PLLState = RCC_PLL_ON;
-      osc_init.PLL.PLLSource = cfg->pll_source;
-      osc_init.PLL.PLLM = cfg->pll1_m;
-      osc_init.PLL.PLLN = cfg->pll1_n;
-      osc_init.PLL.PLLP = cfg->pll1_p;
-      osc_init.PLL.PLLQ = pll_q;
-      osc_init.PLL.PLLR = 2u;
-      osc_init.PLL.PLLRGE = pll_in_hz >= 8000000u ? RCC_PLL1VCIRANGE_3 :
-                            pll_in_hz >= 4000000u ? RCC_PLL1VCIRANGE_2 :
-                            pll_in_hz >= 2000000u ? RCC_PLL1VCIRANGE_1 :
-                                                    RCC_PLL1VCIRANGE_0;
-      osc_init.PLL.PLLVCOSEL =
+      g_osc_init.PLL.PLLState = RCC_PLL_ON;
+      g_osc_init.PLL.PLLSource = cfg->pll_source;
+      g_osc_init.PLL.PLLM = cfg->pll1_m;
+      g_osc_init.PLL.PLLN = cfg->pll1_n;
+      g_osc_init.PLL.PLLP = cfg->pll1_p;
+      g_osc_init.PLL.PLLQ = pll_q;
+      g_osc_init.PLL.PLLR = 2u;
+      g_osc_init.PLL.PLLRGE = pll_in_hz >= 8000000u ? RCC_PLL1VCIRANGE_3 :
+                              pll_in_hz >= 4000000u ? RCC_PLL1VCIRANGE_2 :
+                              pll_in_hz >= 2000000u ? RCC_PLL1VCIRANGE_1 :
+                                                      RCC_PLL1VCIRANGE_0;
+      g_osc_init.PLL.PLLVCOSEL =
           (pll_in_hz < 2000000u && vco_hz <= 420000000ULL) ?
               RCC_PLL1VCOMEDIUM : RCC_PLL1VCOWIDE;
-      osc_init.PLL.PLLFRACN = 0u;
+      g_osc_init.PLL.PLLFRACN = 0u;
     }
   else
     {
-      osc_init.PLL.PLLState = RCC_PLL_NONE;
+      g_osc_init.PLL.PLLState = RCC_PLL_NONE;
     }
 
-  if (HAL_RCC_OscConfig(&osc_init) != HAL_OK)
+  if (HAL_RCC_OscConfig(&g_osc_init) != HAL_OK)
     {
       clock_failed(CLOCK_STAGE_OSC_PLL);
     }
@@ -330,65 +334,113 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
   compute_flash_timing(cfg->vos_scale, cfg->hclk_hz,
                        &flash_latency, &flash_delay);
 
-  memset(&clk_init, 0, sizeof(clk_init));
-  clk_init.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
-                       RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2 |
-                       RCC_CLOCKTYPE_D3PCLK1 | RCC_CLOCKTYPE_D1PCLK1;
-  clk_init.SYSCLKSource   = cfg->sysclk_source;
-  clk_init.SYSCLKDivider  = map_sysclk_div(cfg->cpu_divider);
-  clk_init.AHBCLKDivider  = map_ahb_div(cfg->ahb_divider);
-  clk_init.APB1CLKDivider = map_apb1_div(cfg->apb1_divider);
-  clk_init.APB2CLKDivider = map_apb2_div(cfg->apb2_divider);
-  clk_init.APB3CLKDivider = map_apb3_div(cfg->apb3_divider);
-  clk_init.APB4CLKDivider = map_apb4_div(cfg->apb4_divider);
+  memset(&g_clk_init, 0, sizeof(g_clk_init));
+  g_clk_init.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
+                         RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2 |
+                         RCC_CLOCKTYPE_D3PCLK1 | RCC_CLOCKTYPE_D1PCLK1;
+  g_clk_init.SYSCLKSource   = cfg->sysclk_source;
+  g_clk_init.SYSCLKDivider  = map_sysclk_div(cfg->cpu_divider);
+  g_clk_init.AHBCLKDivider  = map_ahb_div(cfg->ahb_divider);
+  g_clk_init.APB1CLKDivider = map_apb1_div(cfg->apb1_divider);
+  g_clk_init.APB2CLKDivider = map_apb2_div(cfg->apb2_divider);
+  g_clk_init.APB3CLKDivider = map_apb3_div(cfg->apb3_divider);
+  g_clk_init.APB4CLKDivider = map_apb4_div(cfg->apb4_divider);
 
-  if (HAL_RCC_ClockConfig(&clk_init, flash_latency) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&g_clk_init, flash_latency) != HAL_OK)
     {
       clock_failed(CLOCK_STAGE_BUS_FLASH);
     }
 
   __HAL_FLASH_SET_PROGRAM_DELAY(flash_delay);
 
-  memset(&periph_init, 0, sizeof(periph_init));
-  periph_init.PeriphClockSelection = RCC_PERIPHCLK_USART16 |
-                                     RCC_PERIPHCLK_USART234578 |
-                                     RCC_PERIPHCLK_LPUART1 |
-                                     RCC_PERIPHCLK_SPI123 |
-                                     RCC_PERIPHCLK_SPI45 |
-                                     RCC_PERIPHCLK_SPI6;
-  periph_init.Usart16ClockSelection =
+  memset(&g_periph_init, 0, sizeof(g_periph_init));
+  g_periph_init.PeriphClockSelection = RCC_PERIPHCLK_USART16 |
+                                       RCC_PERIPHCLK_USART234578 |
+                                       RCC_PERIPHCLK_LPUART1 |
+                                       RCC_PERIPHCLK_SPI123 |
+                                       RCC_PERIPHCLK_SPI45 |
+                                       RCC_PERIPHCLK_SPI6;
+  g_periph_init.Usart16ClockSelection =
       (cfg->mux_flags & STM32H7_CLOCK_MUX_USART16910_HSI) != 0u ?
           RCC_USART16910CLKSOURCE_HSI :
           RCC_USART16910CLKSOURCE_D2PCLK2;
-  periph_init.Usart234578ClockSelection =
+  g_periph_init.Usart234578ClockSelection =
       (cfg->mux_flags & STM32H7_CLOCK_MUX_USART234578_HSI) != 0u ?
           RCC_USART234578CLKSOURCE_HSI :
           RCC_USART234578CLKSOURCE_D2PCLK1;
-  periph_init.Lpuart1ClockSelection =
+  g_periph_init.Lpuart1ClockSelection =
       (cfg->mux_flags & STM32H7_CLOCK_MUX_LPUART1_HSI) != 0u ?
           RCC_LPUART1CLKSOURCE_HSI :
           RCC_LPUART1CLKSOURCE_D3PCLK1;
 
   /* DS13313: SPI4/5 & SPI6 kernel clocks must not exceed 125 MHz at VOS0 */
-  periph_init.Spi45ClockSelection =
+  g_periph_init.Spi45ClockSelection =
       HAL_RCC_GetPCLK2Freq() <= 125000000u ? RCC_SPI45CLKSOURCE_D2PCLK2 :
                                              RCC_SPI45CLKSOURCE_HSI;
-  periph_init.Spi6ClockSelection =
+  g_periph_init.Spi6ClockSelection =
       HAL_RCCEx_GetD3PCLK1Freq() <= 125000000u ? RCC_SPI6CLKSOURCE_D3PCLK1 :
                                                  RCC_SPI6CLKSOURCE_HSI;
 
-  if (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK)
+  if (use_pll1)
     {
-      periph_init.Spi123ClockSelection = RCC_SPI123CLKSOURCE_PLL;
+      g_periph_init.Spi123ClockSelection = RCC_SPI123CLKSOURCE_PLL;
     }
   else
     {
-      periph_init.PeriphClockSelection |= RCC_PERIPHCLK_CKPER;
-      periph_init.CkperClockSelection = RCC_CLKPSOURCE_HSI;
-      periph_init.Spi123ClockSelection = RCC_SPI123CLKSOURCE_CLKP;
+      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_CKPER;
+      g_periph_init.CkperClockSelection = RCC_CLKPSOURCE_HSI;
+      g_periph_init.Spi123ClockSelection = RCC_SPI123CLKSOURCE_CLKP;
     }
 
-  if (HAL_RCCEx_PeriphCLKConfig(&periph_init) != HAL_OK)
+  if (cfg->sdmmc_source == STM32H7_SDMMC_CLK_PLL1Q)
+    {
+      if (!use_pll1)
+        {
+          clock_failed(CLOCK_STAGE_PERIPH_MUX);
+        }
+
+      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_SDMMC;
+      g_periph_init.SdmmcClockSelection = RCC_SDMMCCLKSOURCE_PLL;
+    }
+  else if (use_pll2)
+    {
+      uint32_t pll2_in_hz =
+          (cfg->pll_source == RCC_PLLSOURCE_HSE ?
+           g_stm32h7_hse_hz : 64000000u) /
+          (cfg->pll2_m > 0u ? cfg->pll2_m : 1u);
+      uint64_t pll2_vco_hz = (uint64_t)pll2_in_hz * (uint64_t)cfg->pll2_n;
+
+      if (cfg->pll2_m == 0u || cfg->pll2_n < 4u || cfg->pll2_r == 0u)
+        {
+          clock_failed(CLOCK_STAGE_PERIPH_MUX);
+        }
+
+      if (!use_pll1)
+        {
+          __HAL_RCC_PLL_PLLSOURCE_CONFIG(cfg->pll_source);
+        }
+
+      /* [D-5]: Explicitly populate PLL2P=2, PLL2Q=2, PLL2FRACN=0 so
+       * __HAL_RCC_PLL2_CONFIG never underflows (0U - 1U) into RCC->PLL2DIVR.
+       */
+      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_SDMMC;
+      g_periph_init.SdmmcClockSelection = RCC_SDMMCCLKSOURCE_PLL2;
+      g_periph_init.PLL2.PLL2M = cfg->pll2_m;
+      g_periph_init.PLL2.PLL2N = cfg->pll2_n;
+      g_periph_init.PLL2.PLL2P = 2u;
+      g_periph_init.PLL2.PLL2Q = 2u;
+      g_periph_init.PLL2.PLL2R = cfg->pll2_r;
+      g_periph_init.PLL2.PLL2RGE = pll2_in_hz >= 8000000u ? RCC_PLL2VCIRANGE_3 :
+                                   pll2_in_hz >= 4000000u ? RCC_PLL2VCIRANGE_2 :
+                                   pll2_in_hz >= 2000000u ? RCC_PLL2VCIRANGE_1 :
+                                                            RCC_PLL2VCIRANGE_0;
+      g_periph_init.PLL2.PLL2VCOSEL =
+          (pll2_in_hz < 2000000u && pll2_vco_hz <= 420000000ULL) ?
+              RCC_PLL2VCOMEDIUM : RCC_PLL2VCOWIDE;
+      g_periph_init.PLL2.PLL2FRACN = 0u;
+    }
+
+  if (HAL_RCCEx_PeriphCLKConfig(&g_periph_init) != HAL_OK)
     {
       clock_failed(CLOCK_STAGE_PERIPH_MUX);
     }

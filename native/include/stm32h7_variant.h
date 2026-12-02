@@ -61,6 +61,13 @@ typedef enum stm32h7_clock_mux_flags
   STM32H7_CLOCK_MUX_LPUART1_HSI     = 1u << 2
 } stm32h7_clock_mux_flags;
 
+typedef enum stm32h7_sdmmc_clock_source
+{
+  STM32H7_SDMMC_CLK_NONE  = 0u,
+  STM32H7_SDMMC_CLK_PLL1Q = 1u,
+  STM32H7_SDMMC_CLK_PLL2R = 2u
+} stm32h7_sdmmc_clock_source;
+
 typedef struct stm32h7_clock_config_t
 {
   uint32_t hse_hz;
@@ -75,8 +82,12 @@ typedef struct stm32h7_clock_config_t
   uint32_t pll1_m;
   uint32_t pll1_n;
   uint32_t pll1_p;
+  uint32_t pll2_m;
+  uint32_t pll2_n;
+  uint32_t pll2_r;
   uint32_t pll_source;
   uint32_t sysclk_source;
+  uint32_t sdmmc_source;
   uint32_t vos_scale;
   uint32_t mux_flags;
 } stm32h7_clock_config_t;

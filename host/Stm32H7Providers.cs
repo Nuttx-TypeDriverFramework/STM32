@@ -2,6 +2,15 @@ using CSConfig.Hardware;
 
 namespace ST.STM32.STM32H7.Host;
 
+public enum Stm32H7GpioPinMode
+{
+    Input = 0,
+    OutputPushPull = 1,
+    OutputOpenDrain = 2,
+    AlternatePushPull = 3,
+    AlternateOpenDrain = 4
+}
+
 public sealed record Stm32H7ProviderNode(string Symbol, string Header, ResourceKind Kind, CValue? ConfigSchema = null) : IProviderNode
 {
     public CType ConfigType => new($"{Symbol}_config_t", Header);
@@ -61,9 +70,10 @@ public static class Stm32H7Providers
             new CField("entries", new CArray(PinEntryType,
             [
                 PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema,
+                PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema,
                 PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema
             ])),
-            new CField("entry_count", new CInt(8, CIntKind.U32))
+            new CField("entry_count", new CInt(12, CIntKind.U32))
         ]);
 
     private static readonly CStruct IrqSchema = new(
@@ -93,14 +103,24 @@ public static class Stm32H7Providers
     internal static ulong DmaStreamBase(string controllerName, int streamNumber) =>
         DmaControllerBase(controllerName) + 0x10UL + (ulong)streamNumber * 0x18UL;
 
+    internal static (string Macro, ulong Value) GpioModeIdent(Stm32H7GpioPinMode mode) => mode switch
+    {
+        Stm32H7GpioPinMode.Input => ("GPIO_MODE_INPUT", 0UL),
+        Stm32H7GpioPinMode.OutputPushPull => ("GPIO_MODE_OUTPUT_PP", 1UL),
+        Stm32H7GpioPinMode.OutputOpenDrain => ("GPIO_MODE_OUTPUT_OD", 17UL),
+        Stm32H7GpioPinMode.AlternatePushPull => ("GPIO_MODE_AF_PP", 2UL),
+        Stm32H7GpioPinMode.AlternateOpenDrain => ("GPIO_MODE_AF_OD", 18UL),
+        _ => throw new InvalidDataException($"OSCFG_PIN_CONFLICT: Unsupported STM32H7 GPIO pin mode '{mode}'.")
+    };
+
     internal static (string Macro, ulong Value) GpioModeIdent(bool alternateFunction, bool openDrain) =>
-        (alternateFunction, openDrain) switch
+        GpioModeIdent((alternateFunction, openDrain) switch
         {
-            (true, false) => ("GPIO_MODE_AF_PP", 2UL),
-            (true, true) => ("GPIO_MODE_AF_OD", 18UL),
-            (false, false) => ("GPIO_MODE_OUTPUT_PP", 1UL),
-            (false, true) => ("GPIO_MODE_OUTPUT_OD", 17UL)
-        };
+            (true, false) => Stm32H7GpioPinMode.AlternatePushPull,
+            (true, true) => Stm32H7GpioPinMode.AlternateOpenDrain,
+            (false, false) => Stm32H7GpioPinMode.OutputPushPull,
+            (false, true) => Stm32H7GpioPinMode.OutputOpenDrain
+        });
 
     internal static (string Macro, ulong Value) GpioPullIdent(int pullKind) => pullKind switch
     {
@@ -128,12 +148,11 @@ public static class Stm32H7Providers
     internal static CStruct BuildPinEntry(
         ChipPin pin,
         uint alternate,
-        bool alternateFunction,
-        bool openDrain,
+        Stm32H7GpioPinMode mode,
         int pullKind,
         int speedKind)
     {
-        var (modeMacro, modeVal) = GpioModeIdent(alternateFunction, openDrain);
+        var (modeMacro, modeVal) = GpioModeIdent(mode);
         var (pullMacro, pullVal) = GpioPullIdent(pullKind);
         var (speedMacro, speedVal) = GpioSpeedIdent(speedKind);
 
@@ -151,6 +170,26 @@ public static class Stm32H7Providers
                 new CField("analog_switch", new CBool(pin.IsAnalogSwitchPad))
             ]);
     }
+
+    internal static CStruct BuildPinEntry(
+        ChipPin pin,
+        uint alternate,
+        bool alternateFunction,
+        bool openDrain,
+        int pullKind,
+        int speedKind) =>
+        BuildPinEntry(
+            pin,
+            alternate,
+            (alternateFunction, openDrain) switch
+            {
+                (true, false) => Stm32H7GpioPinMode.AlternatePushPull,
+                (true, true) => Stm32H7GpioPinMode.AlternateOpenDrain,
+                (false, false) => Stm32H7GpioPinMode.OutputPushPull,
+                (false, true) => Stm32H7GpioPinMode.OutputOpenDrain
+            },
+            pullKind,
+            speedKind);
 
     internal static CStruct BuildDmaRoute(
         ChipDmaStream stream,

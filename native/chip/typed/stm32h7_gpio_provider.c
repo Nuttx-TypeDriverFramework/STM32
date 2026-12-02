@@ -13,6 +13,14 @@
 #include <stdint.h>
 #include <stm32h7_cmsis.h>
 #include <stm32h7xx_ll_bus.h>
+#include <stm32h7xx_ll_gpio.h>
+
+/* Lock C <-> C# Stm32H7Providers.cs GPIO mode/pull/speed numeric parity */
+_Static_assert(GPIO_MODE_INPUT     == 0UL,  "GPIO_MODE_INPUT mismatch");
+_Static_assert(GPIO_MODE_OUTPUT_PP == 1UL,  "GPIO_MODE_OUTPUT_PP mismatch");
+_Static_assert(GPIO_MODE_AF_PP     == 2UL,  "GPIO_MODE_AF_PP mismatch");
+_Static_assert(GPIO_MODE_OUTPUT_OD == 17UL, "GPIO_MODE_OUTPUT_OD mismatch");
+_Static_assert(GPIO_MODE_AF_OD     == 18UL, "GPIO_MODE_AF_OD mismatch");
 
 #define GPIO_RESULT(c)         ((os_result){ (c), OS_DOMAIN_GPIO, 0u, 0u })
 #define STM32H7_MAX_GPIO_PORTS 11u
@@ -243,6 +251,75 @@ os_result stm32h7_gpio_write_claimed_pin(uint32_t port_index,
     }
 
   HAL_GPIO_WritePin(port, bit, high ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  return OS_RESULT_OK;
+}
+
+os_result stm32h7_gpio_read_claimed_pin(uint32_t port_index,
+                                        uint32_t line,
+                                        bool *out_high)
+{
+  GPIO_TypeDef *port;
+  uint16_t bit;
+  irqstate_t flags;
+  bool claimed;
+
+  if (out_high == NULL || port_index >= STM32H7_MAX_GPIO_PORTS || line > 15u)
+    {
+      return GPIO_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  port = k_gpio_ports[port_index].port;
+  if (port == NULL)
+    {
+      return GPIO_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  bit = (uint16_t)(1u << line);
+  flags = spin_lock_irqsave(&g_gpio_state.lock);
+  claimed = ((g_gpio_state.device_claimed_mask[port_index] |
+              g_gpio_state.early_console_mask[port_index]) & bit) != 0u;
+  spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+
+  if (!claimed)
+    {
+      return GPIO_RESULT(OS_CONFIG_CONFLICT);
+    }
+
+  *out_high = (HAL_GPIO_ReadPin(port, bit) == GPIO_PIN_SET);
+  return OS_RESULT_OK;
+}
+
+os_result stm32h7_gpio_set_claimed_pin_open_drain(uint32_t port_index,
+                                                  uint32_t line,
+                                                  bool open_drain)
+{
+  GPIO_TypeDef *port;
+  uint16_t bit;
+  irqstate_t flags;
+
+  if (port_index >= STM32H7_MAX_GPIO_PORTS || line > 15u)
+    {
+      return GPIO_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  port = k_gpio_ports[port_index].port;
+  if (port == NULL)
+    {
+      return GPIO_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  bit = (uint16_t)(1u << line);
+  flags = spin_lock_irqsave(&g_gpio_state.lock);
+  if ((g_gpio_state.device_claimed_mask[port_index] & bit) == 0u)
+    {
+      spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+      return GPIO_RESULT(OS_CONFIG_CONFLICT);
+    }
+
+  LL_GPIO_SetPinOutputType(port, (uint32_t)bit,
+                           open_drain ? LL_GPIO_OUTPUT_OPENDRAIN :
+                                        LL_GPIO_OUTPUT_PUSHPULL);
+  spin_unlock_irqrestore(&g_gpio_state.lock, flags);
   return OS_RESULT_OK;
 }
 

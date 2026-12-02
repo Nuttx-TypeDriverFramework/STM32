@@ -40,6 +40,12 @@ GPIO_TypeDef *stm32h7_gpio_port_by_index(uint32_t port_index);
 os_result stm32h7_gpio_write_claimed_pin(uint32_t port_index,
                                          uint32_t line,
                                          bool high);
+os_result stm32h7_gpio_read_claimed_pin(uint32_t port_index,
+                                        uint32_t line,
+                                        bool *out_high);
+os_result stm32h7_gpio_set_claimed_pin_open_drain(uint32_t port_index,
+                                                  uint32_t line,
+                                                  bool open_drain);
 
 #endif /* USE_HAL_DRIVER */
 

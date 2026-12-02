@@ -6,6 +6,8 @@
 #define HAL_MODULE_ENABLED
 #define HAL_UART_MODULE_ENABLED
 #define HAL_SPI_MODULE_ENABLED
+/* Opens stm32h7xx_ll_sdmmc.c compile gate only; HAL_SD state machine is unused ([D-9]) */
+#define HAL_SD_MODULE_ENABLED
 #define HAL_RCC_MODULE_ENABLED
 #define HAL_GPIO_MODULE_ENABLED
 #define HAL_CORTEX_MODULE_ENABLED
@@ -36,6 +38,8 @@ extern uint32_t g_stm32h7_hse_hz;
 #define USE_RTOS                        0
 #define USE_FLASH_ECC                   0U
 #define USE_SPI_CRC                     0U
+#define USE_SD_TRANSCEIVER              0U
+#define USE_SDIO_TRANSCEIVER            0U
 #define USE_HAL_UART_REGISTER_CALLBACKS 0U
 #define USE_HAL_SPI_REGISTER_CALLBACKS  0U
 
@@ -47,6 +51,7 @@ extern uint32_t g_stm32h7_hse_hz;
 #include <stm32h7xx_hal_dma.h>
 #include <stm32h7xx_hal_uart.h>
 #include <stm32h7xx_hal_spi.h>
+#include <stm32h7xx_ll_sdmmc.h>
 
 #define assert_param(expr) ((void)0U)
 

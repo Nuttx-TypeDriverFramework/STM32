@@ -35,6 +35,13 @@ internal static class H723HalRoutes
             ["SPI6"] = (6u, 0x58001400u, 86, null, null, "STM32H7_LL_BUS_APB4_GRP1", 9UL, "LL_APB4_GRP1_PERIPH_SPI6", 32UL, "RCC_PERIPHCLK_SPI6", 16384UL),
         };
 
+    internal static readonly IReadOnlyDictionary<string, (uint Id, uint RegisterBase, int Irq, uint IdmaMasterId, string BusGroupMacro, ulong BusGroupVal, string BusPeriphMacro, ulong BusPeriphVal, string PeriphClkMacro, ulong PeriphClkVal)> Sdmmcs =
+        new Dictionary<string, (uint, uint, int, uint, string, ulong, string, ulong, string, ulong)>(StringComparer.Ordinal)
+        {
+            ["SDMMC1"] = (1u, 0x52007000u, 49,  PartSelection.Sdmmc1IdmaMasterId, "STM32H7_LL_BUS_AHB3_GRP1", 3UL, "LL_AHB3_GRP1_PERIPH_SDMMC1", 0x00010000UL, "RCC_PERIPHCLK_SDMMC", 0x00010000UL),
+            ["SDMMC2"] = (2u, 0x48022400u, 124, PartSelection.Sdmmc2IdmaMasterId, "STM32H7_LL_BUS_AHB2_GRP1", 2UL, "LL_AHB2_GRP1_PERIPH_SDMMC2", 0x00000200UL, "RCC_PERIPHCLK_SDMMC", 0x00010000UL),
+        };
+
     internal static readonly int[][] DmaStreamIrqs =
     [
         [11, 12, 13, 14, 15, 16, 17, 47],

@@ -36,6 +36,13 @@ Check(z.PC3_C.IsAnalogSwitchPad && z.PC3_C.PadName == "PC3_C" && z.PC3_C.GpioNam
 Check(!z.PA9.IsAnalogSwitchPad && z.PA9.AlternateFunction("LPUART1_TX") == 3 && z.PB6.AlternateFunction("LPUART1_TX") == 8);
 Check(z.PE12.AlternateFunction("SPI4_SCK") == 5 && z.PB4.AlternateFunction("SPI2_NSS") == 7 && z.PA5.AlternateFunction("SPI6_SCK") == 8);
 Check(z.DMA1.Stream7.InterruptNumber == 47 && z.DMA1.Stream7.Controller == z.DMA1);
+Check(z.SDMMC1.Part == z && v.SDMMC1.Part == v && z.SDMMC1 != v.SDMMC1);
+Check(z.SDMMC1.InstanceNumber == 1 && z.SDMMC1.RegisterBase == 0x52007000u && z.SDMMC1.InterruptNumber == 49 && z.SDMMC1.IdmaMasterId == 6);
+Check(z.SDMMC2.InstanceNumber == 2 && z.SDMMC2.RegisterBase == 0x48022400u && z.SDMMC2.InterruptNumber == 124 && z.SDMMC2.IdmaMasterId == 7);
+Check(H723PinAfData.Signals.Count(kv => kv.Key.Signal.StartsWith("SDMMC", StringComparison.Ordinal)) == 35);
+Check(z.PD6.AlternateFunction("SDMMC2_CK") == 11 && z.PA0.AlternateFunction("SDMMC2_CMD") == 9 &&
+      z.PB14.AlternateFunction("SDMMC2_D0") == 9 && z.PB15.AlternateFunction("SDMMC2_D1") == 9 &&
+      z.PG11.AlternateFunction("SDMMC2_D2") == 10 && z.PG12.AlternateFunction("SDMMC2_D3") == 10);
 Check(z.AvailableInstances.Contains("SPI5") && v.AvailableInstances.Contains("SPI5"));
 Unavailable(() => v.PG11, "LQFP100", "PG11");
 Unavailable(() => z.CRYP, z.Part, "CRYP");
@@ -69,6 +76,22 @@ foreach (var property in typeof(DmaPeripheral).GetProperties().Where(p => p.Prop
     Console.WriteLine($"STREAM {dma.Name}_Stream{stream.Number} {stream.InterruptNumber}");
 }
 Check(plan.SpiKernelHz(z.SPI1) == 137_500_000 && plan.SpiKernelHz(z.SPI4) == 64_000_000 && plan.SpiKernelHz(z.SPI6) == 64_000_000);
+Check(plan.SdmmcKernelHz(z.SDMMC1) == 0 && plan.SdmmcKernelHz(z.SDMMC2) == 0);
+var pll2Plan = new H723ClockPlan {
+    HseCrystalHz = 8_000_000, Pll1Source = Pll1ClockSource.HseCrystal,
+    Pll1M = 4, Pll1N = 275, Pll1P = 1,
+    Pll2M = 4, Pll2N = 200, Pll2R = 2, SdmmcSource = SdmmcClockSource.Pll2R,
+    SystemSource = SystemClockSource.Pll1P,
+    CpuDivider = 1, AhbDivider = 2, Apb1Divider = 2, Apb2Divider = 2, Apb3Divider = 2, Apb4Divider = 2 };
+pll2Plan.Validate();
+Check(pll2Plan.SdmmcKernelHz(z.SDMMC1) == 200_000_000 && pll2Plan.SdmmcKernelHz(z.SDMMC2) == 200_000_000);
+var pll1QPlan = new H723ClockPlan {
+    HseCrystalHz = 8_000_000, Pll1Source = Pll1ClockSource.HseCrystal,
+    Pll1M = 4, Pll1N = 275, Pll1P = 1, SdmmcSource = SdmmcClockSource.Pll1Q,
+    SystemSource = SystemClockSource.Pll1P,
+    CpuDivider = 1, AhbDivider = 2, Apb1Divider = 2, Apb2Divider = 2, Apb3Divider = 2, Apb4Divider = 2 };
+pll1QPlan.Validate();
+Check(pll1QPlan.SdmmcKernelHz(z.SDMMC2) == 137_500_000);
 var hsiPlan = new H723ClockPlan {
     HseCrystalHz = 0, Pll1Source = Pll1ClockSource.Hsi,
     Pll1M = 0, Pll1N = 0, Pll1P = 0, SystemSource = SystemClockSource.Hsi,
@@ -82,13 +105,23 @@ foreach (var property in typeof(PartSelection).GetProperties().Where(p => p.Prop
     string tx = spi.HasDmaRequests ? spi.TxDmaRequestNumber.ToString() : "none";
     Console.WriteLine($"SPI {spi.InstanceNumber} {spi.Name} 0x{spi.RegisterBase:x8} {spi.InterruptNumber} {rx} {tx}");
 }
+foreach (var sdmmc in new[] { z.SDMMC1, z.SDMMC2 })
+{
+    Console.WriteLine($"SDMMC {sdmmc.InstanceNumber} {sdmmc.Name} 0x{sdmmc.RegisterBase:x8} {sdmmc.InterruptNumber} 0x{sdmmc.BusPeriphVal:x8} 0x{sdmmc.PeriphClkVal:x8}");
+}
+foreach (var ((pin, sig), af) in H723PinAfData.Signals.Where(kv => kv.Key.Signal.StartsWith("SDMMC", StringComparison.Ordinal)).OrderBy(kv => kv.Key.Signal).ThenBy(kv => kv.Key.Pin))
+{
+    Console.WriteLine($"SDMMC_AF {pin} {sig} {af}");
+}
 """)
     output = run()
     rows = re.findall(r"^UART (\d+) (\w+) (0x[0-9a-f]+) (\d+) (\d+) (\d+) (true|false)$", output, re.M)
     spis = re.findall(r"^SPI (\d+) (\w+) (0x[0-9a-f]+) (\d+) (\w+) (\w+)$", output, re.M)
+    sdmmcs = re.findall(r"^SDMMC (\d+) (\w+) (0x[0-9a-f]+) (\d+) (0x[0-9a-f]+) (0x[0-9a-f]+)$", output, re.M)
+    sdmmc_afs = re.findall(r"^SDMMC_AF (\w+) (SDMMC[12]_\w+) (\d+)$", output, re.M)
     streams = re.findall(r"^STREAM (\w+) (\d+)$", output, re.M)
-    assert len(rows) == 10 and len(spis) == 6 and len(streams) == 16, output
-    checks = ['#include "stm32h7xx_hal_dma.h"']
+    assert len(rows) == 10 and len(spis) == 6 and len(sdmmcs) == 2 and len(sdmmc_afs) == 35 and len(streams) == 16, output
+    checks = ['#include "stm32h7xx_hal.h"', '#include "stm32h7xx_hal_dma.h"', '#include "stm32h7xx_hal_gpio.h"', '#include "stm32h7xx_hal_rcc.h"']
     for number, name, reg_base, irq, rx, tx, apb2 in rows:
         bus = "APB2" if apb2 == "true" else "APB1L"
         checks.append(f'_Static_assert({name}_BASE == {reg_base}u && {name}_IRQn == {irq} && '
@@ -97,11 +130,21 @@ foreach (var property in typeof(PartSelection).GetProperties().Where(p => p.Prop
     for number, name, reg_base, irq, rx, tx in spis:
         dma_expr = "1" if rx == "none" else f"DMA_REQUEST_{name}_RX == {rx} && DMA_REQUEST_{name}_TX == {tx}"
         checks.append(f'_Static_assert({name}_BASE == {reg_base}u && {name}_IRQn == {irq} && {dma_expr}, "{name}");')
+    for number, name, reg_base, irq, bus_mask, periph_clk in sdmmcs:
+        ahb = "AHB3" if name == "SDMMC1" else "AHB2"
+        checks.append(f'_Static_assert({name}_BASE == {reg_base}u && {name}_IRQn == {irq} && '
+                      f'RCC_{ahb}ENR_{name}EN == {bus_mask}u && RCC_PERIPHCLK_SDMMC == {periph_clk}ULL, "{name}");')
+    for pin, sig, af in sdmmc_afs:
+        inst = sig.split("_")[0]
+        checks.append(f'_Static_assert(GPIO_AF{af}_{inst} == {af}u, "{pin}:{sig}");')
     for name, irq in streams:
         checks.append(f'_Static_assert({name}_IRQn == {irq}, "{name}");')
     hal = HOST.parent / "hal"
-    subprocess.run(["arm-none-eabi-gcc", "-fsyntax-only", "-x", "c", "-", "-DSTM32H723xx",
-                    "-mcpu=cortex-m7", "-mthumb", "-I" + str(hal / "STM32H7xx_HAL_Driver/Inc"),
+    subprocess.run(["arm-none-eabi-gcc", "-fsyntax-only", "-Wundef", "-Wall", "-Wextra", "-Werror",
+                    "-x", "c", "-", "-DSTM32H723xx", "-DUSE_HAL_DRIVER",
+                    "-mcpu=cortex-m7", "-mthumb",
+                    "-I" + str(HOST.parent / "native/chip"),
+                    "-I" + str(hal / "STM32H7xx_HAL_Driver/Inc"),
                     "-I" + str(hal / "CMSIS/Core/Include"),
                     "-I" + str(hal / "CMSIS/Device/ST/STM32H7xx/Include")],
                    input="\n".join(checks), text=True, check=True)

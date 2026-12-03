@@ -20,6 +20,7 @@ public sealed partial class PartSelection : IChip, INuttXChipSymbols
     public const uint Sdmmc1IdmaMasterId = 6u;
     public const uint Sdmmc2IdmaMasterId = 7u;
     public const uint EthDmaMasterId = 8u;
+    public const uint Usb1OtgHsDmaMasterId = 9u;
 
     private const ulong CpuOnlyMask = 0UL;
     private const ulong Dma1Mask = 1UL << (int)Dma1MasterId;
@@ -29,10 +30,11 @@ public sealed partial class PartSelection : IChip, INuttXChipSymbols
     private const ulong Sdmmc1IdmaMask = 1UL << (int)Sdmmc1IdmaMasterId;
     private const ulong Sdmmc2IdmaMask = 1UL << (int)Sdmmc2IdmaMasterId;
     private const ulong EthDmaMask = 1UL << (int)EthDmaMasterId;
+    private const ulong Usb1OtgHsDmaMask = 1UL << (int)Usb1OtgHsDmaMasterId;
 
-    private const ulong FlashMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc1IdmaMask | Sdmmc2IdmaMask;
-    private const ulong AxiSramMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc1IdmaMask | Sdmmc2IdmaMask | EthDmaMask;
-    private const ulong D2SramMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc2IdmaMask | EthDmaMask;
+    private const ulong FlashMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc1IdmaMask | Sdmmc2IdmaMask | Usb1OtgHsDmaMask;
+    private const ulong AxiSramMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc1IdmaMask | Sdmmc2IdmaMask | EthDmaMask | Usb1OtgHsDmaMask;
+    private const ulong D2SramMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc2IdmaMask | EthDmaMask | Usb1OtgHsDmaMask;
     private const ulong D3SramMastersMask = BdmaMask | MdmaMask;
 
     private IReadOnlyDictionary<string, string>? identity;

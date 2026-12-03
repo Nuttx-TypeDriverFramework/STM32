@@ -776,6 +776,28 @@ uint32_t stm32h7_periph_clock_hz(uint64_t hal_periph_clk)
         }
     }
 
+  if (hal_periph_clk == RCC_PERIPHCLK_USB)
+    {
+#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
+      if (g_stm32h7_clock_config.usb_source == STM32H7_USB_CLK_NONE)
+        {
+          return 0u;
+        }
+#endif
+      switch (__HAL_RCC_GET_USB_SOURCE())
+        {
+          case RCC_USBCLKSOURCE_HSI48:
+            return __HAL_RCC_GET_FLAG(RCC_FLAG_HSI48RDY) ?
+                   (uint32_t)HSI48_VALUE : 0u;
+          case RCC_USBCLKSOURCE_PLL3:
+            return hal_pll3_q_hz();
+          case RCC_USBCLKSOURCE_PLL:
+            return hal_pll1_q_hz();
+          default:
+            return 0u;
+        }
+    }
+
   return HAL_RCCEx_GetPeriphCLKFreq(hal_periph_clk);
 }
 

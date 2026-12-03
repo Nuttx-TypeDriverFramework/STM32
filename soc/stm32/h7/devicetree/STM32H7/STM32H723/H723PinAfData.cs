@@ -186,6 +186,26 @@ public static class H723PinAfData
             new(("PD7", "SDMMC2_CMD"), 11),
             new(("PG9", "SDMMC2_D0"), 11),
             new(("PG10", "SDMMC2_D1"), 11),
+            // USB1_OTG_HS embedded FS + OTG control signals (exact STM32H723ZGTx.xml names, AF10)
+            new(("PA8", "USB_OTG_HS_SOF"), 10),
+            new(("PA10", "USB_OTG_HS_ID"), 10),
+            new(("PA11", "USB_OTG_HS_DM"), 10),
+            new(("PA12", "USB_OTG_HS_DP"), 10),
+            // USB1_OTG_HS external ULPI PHY signals (all 12 pins, AF10)
+            new(("PA5", "USB_OTG_HS_ULPI_CK"), 10),
+            new(("PC0", "USB_OTG_HS_ULPI_STP"), 10),
+            new(("PC2_C", "USB_OTG_HS_ULPI_DIR"), 10),
+            new(("PC2", "USB_OTG_HS_ULPI_DIR"), 10),
+            new(("PC3_C", "USB_OTG_HS_ULPI_NXT"), 10),
+            new(("PC3", "USB_OTG_HS_ULPI_NXT"), 10),
+            new(("PA3", "USB_OTG_HS_ULPI_D0"), 10),
+            new(("PB0", "USB_OTG_HS_ULPI_D1"), 10),
+            new(("PB1", "USB_OTG_HS_ULPI_D2"), 10),
+            new(("PB10", "USB_OTG_HS_ULPI_D3"), 10),
+            new(("PB11", "USB_OTG_HS_ULPI_D4"), 10),
+            new(("PB12", "USB_OTG_HS_ULPI_D5"), 10),
+            new(("PB13", "USB_OTG_HS_ULPI_D6"), 10),
+            new(("PB5", "USB_OTG_HS_ULPI_D7"), 10),
         }.ToFrozenDictionary();
 
     public static uint Lookup(ChipPin pin, string signal)

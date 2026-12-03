@@ -38,6 +38,7 @@ extern "C" {
 #define STM32H7_SDMMC1_IDMA_MASTER_ID 6u
 #define STM32H7_SDMMC2_IDMA_MASTER_ID 7u
 #define STM32H7_ETH_DMA_MASTER_ID     8u
+#define STM32H7_USB1_DMA_MASTER_ID    9u
 #define STM32H7_DCACHE_LINE_BYTES     32u
 
 typedef enum stm32h7_ll_bus_group
@@ -68,6 +69,14 @@ typedef enum stm32h7_sdmmc_clock_source
   STM32H7_SDMMC_CLK_PLL2R = 2u
 } stm32h7_sdmmc_clock_source;
 
+typedef enum stm32h7_usb_clock_source
+{
+  STM32H7_USB_CLK_NONE  = 0u,
+  STM32H7_USB_CLK_PLL3Q = 1u,
+  STM32H7_USB_CLK_HSI48 = 2u,
+  STM32H7_USB_CLK_PLL1Q = 3u
+} stm32h7_usb_clock_source;
+
 typedef struct stm32h7_clock_config_t
 {
   uint32_t hse_hz;
@@ -82,14 +91,22 @@ typedef struct stm32h7_clock_config_t
   uint32_t pll1_m;
   uint32_t pll1_n;
   uint32_t pll1_p;
+  uint32_t pll1_q;
   uint32_t pll2_m;
   uint32_t pll2_n;
   uint32_t pll2_r;
+  uint32_t pll3_m;
+  uint32_t pll3_n;
+  uint32_t pll3_p;
+  uint32_t pll3_q;
+  uint32_t pll3_r;
   uint32_t pll_source;
   uint32_t sysclk_source;
   uint32_t sdmmc_source;
+  uint32_t usb_source;
   uint32_t vos_scale;
   uint32_t mux_flags;
+  bool     usb_crs_sync;
 } stm32h7_clock_config_t;
 
 extern const stm32h7_clock_config_t g_stm32h7_clock_config;

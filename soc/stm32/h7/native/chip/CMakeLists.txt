@@ -73,6 +73,16 @@ if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_SDMMC)
     "${_stm32h7_hal}/Src/stm32h7xx_ll_sdmmc.c")
 endif()
 
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_USB_DEVICE)
+  # ST LL Plan A: compile ONLY ll_usb.c and hal_pcd_ex.c (NEVER hal_pcd.c)
+  # so HAL_PCD_IRQHandler is physically absent at link time.
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_usb_device.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_ll_usb.c"
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_pcd_ex.c")
+endif()
+
 set(_stm32h7_sources ${_stm32h7_own_sources} ${_stm32h7_vendor_sources})
 
 target_sources(arch PRIVATE

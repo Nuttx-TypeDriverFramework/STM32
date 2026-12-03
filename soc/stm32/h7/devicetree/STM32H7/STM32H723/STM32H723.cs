@@ -60,6 +60,16 @@ internal sealed class Stm32H723DeviceTree : Stm32H7DeviceTree
                 sdmmc.BusGroupMacro, sdmmc.BusGroupVal,
                 sdmmc.BusPeriphMacro, sdmmc.BusPeriphVal,
                 sdmmc.PeriphClkMacro, sdmmc.PeriphClkVal);
+        if (H723HalRoutes.Usbs.TryGetValue(name, out var usb))
+            return new USBPeripheral(chip, name, instanceMacro, source,
+                usb.Id, usb.RegisterBase, usb.RegisterBaseMacro, usb.Irq, usb.IrqMacro,
+                usb.MaxDeviceEndpoints, usb.MaxHostChannels, usb.FifoWords,
+                usb.HasEmbeddedFsPhy, usb.HasUlpiPhy, usb.DmaMasterId,
+                usb.BusGroupMacro, usb.BusGroupVal,
+                usb.BusPeriphMacro, usb.BusPeriphVal,
+                usb.UlpiBusPeriphMacro, usb.UlpiBusPeriphVal,
+                usb.PeriphClkMacro, usb.PeriphClkVal,
+                usb.SignalPrefix);
         return device switch
         {
             Device.DMA1 => new DmaPeripheral(chip, name, instanceMacro, source, 2, H723HalRoutes.DmaStreamIrqs[0]),

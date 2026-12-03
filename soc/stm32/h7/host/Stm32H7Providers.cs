@@ -71,9 +71,10 @@ public static class Stm32H7Providers
             [
                 PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema,
                 PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema,
+                PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema,
                 PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema
             ])),
-            new CField("entry_count", new CInt(12, CIntKind.U32))
+            new CField("entry_count", new CInt(16, CIntKind.U32))
         ]);
 
     private static readonly CStruct IrqSchema = new(

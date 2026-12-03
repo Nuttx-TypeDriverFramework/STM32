@@ -42,6 +42,19 @@ internal static class H723HalRoutes
             ["SDMMC2"] = (2u, 0x48022400u, 124, PartSelection.Sdmmc2IdmaMasterId, "STM32H7_LL_BUS_AHB2_GRP1", 2UL, "LL_AHB2_GRP1_PERIPH_SDMMC2", 0x00000200UL, "RCC_PERIPHCLK_SDMMC", 0x00010000UL),
         };
 
+    internal static readonly IReadOnlyDictionary<string, (uint Id, uint RegisterBase, string RegisterBaseMacro, int Irq, string IrqMacro, byte MaxDeviceEndpoints, byte MaxHostChannels, ushort FifoWords, bool HasEmbeddedFsPhy, bool HasUlpiPhy, uint DmaMasterId, string BusGroupMacro, ulong BusGroupVal, string BusPeriphMacro, ulong BusPeriphVal, string UlpiBusPeriphMacro, ulong UlpiBusPeriphVal, string PeriphClkMacro, ulong PeriphClkVal, string SignalPrefix)> Usbs =
+        new Dictionary<string, (uint, uint, string, int, string, byte, byte, ushort, bool, bool, uint, string, ulong, string, ulong, string, ulong, string, ulong, string)>(StringComparer.Ordinal)
+        {
+            ["USB1_OTG_HS"] = (
+                1u, 0x40040000u, "USB1_OTG_HS_PERIPH_BASE", 77, "OTG_HS_IRQn",
+                9, 16, 1024, true, true, PartSelection.Usb1OtgHsDmaMasterId,
+                "STM32H7_LL_BUS_AHB1_GRP1", 1UL,
+                "LL_AHB1_GRP1_PERIPH_USB1OTGHS", 0x02000000UL,
+                "LL_AHB1_GRP1_PERIPH_USB1OTGHSULPI", 0x04000000UL,
+                "RCC_PERIPHCLK_USB", 0x00040000UL,
+                "USB_OTG_HS"),
+        };
+
     internal static readonly int[][] DmaStreamIrqs =
     [
         [11, 12, 13, 14, 15, 16, 17, 47],

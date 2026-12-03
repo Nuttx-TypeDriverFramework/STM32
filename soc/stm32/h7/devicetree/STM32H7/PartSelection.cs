@@ -9,6 +9,7 @@ public enum Pll1ClockSource { HseCrystal, Hsi }
 public enum SystemClockSource { Pll1P, Hsi }
 public enum UartClockSource { Pclk2, Hsi, Pclk1 }
 public enum SdmmcClockSource { None = 0, Pll1Q = 1, Pll2R = 2 }
+public enum UsbClockSource { None = 0, Pll3Q = 1, Hsi48 = 2, Pll1Q = 3 }
 
 public abstract class Stm32H7ClockPlan
 {
@@ -20,6 +21,8 @@ public abstract class Stm32H7ClockPlan
     public abstract uint Apb3Divider { get; init; }
     public abstract uint Apb4Divider { get; init; }
     public virtual uint SdmmcKerHz => 0u;
+    public virtual uint UsbKerHz => 0u;
+    public virtual bool UsbCrsSync => false;
 
     public abstract void Validate();
     public abstract uint UartKernelHz(UartPeripheral instance, UartClockSource source);
@@ -27,6 +30,8 @@ public abstract class Stm32H7ClockPlan
         throw new InvalidDataException($"OSCFG_CLOCK: unsupported SPI kernel clock for {instance.Name}");
     public virtual uint SdmmcKernelHz(SDMMCPeripheral instance) =>
         throw new InvalidDataException($"OSCFG_CLOCK: unsupported SDMMC kernel clock for {instance.Name}");
+    public virtual uint UsbKernelHz(USBPeripheral instance) =>
+        throw new InvalidDataException($"OSCFG_CLOCK: unsupported USB kernel clock for {instance.Name}");
     public abstract IReadOnlyDictionary<string, string> HalFields(
         IEnumerable<(UartPeripheral Instance, UartClockSource Source)> selection);
 }

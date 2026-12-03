@@ -1831,7 +1831,9 @@ static os_result stm32h7_sdmmc_probe(
     {
       return SDMMC_HW_RES(OS_NO_MEMORY);
     }
+#ifdef CONFIG_SCHED_LPWORK
   memset(&port->cd_debounce_work, 0, sizeof(port->cd_debounce_work));
+#endif
   port->busy_sem_inited     = true;
   port->in_use              = true;
   port->dev                 = dev;

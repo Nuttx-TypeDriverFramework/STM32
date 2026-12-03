@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using CSConfig.Hardware;
+using CSConfig.NuttX.Families.Usb;
 using ST.STM32.STM32H7.STM32H723;
 
 namespace ST.STM32.STM32H7.Host;
@@ -37,8 +38,9 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
         (Plan is H723ClockPlan h723 &&
             (h723.CpuDivider == 0 ||
              h723.AhbDivider == 0 ||
-             (h723.SystemSource == SystemClockSource.Pll1P && (h723.Pll1M == 0 || h723.Pll1P == 0)) ||
-             (h723.SdmmcSource == SdmmcClockSource.Pll2R && (h723.Pll2M == 0 || h723.Pll2R == 0))));
+             (h723.SystemSource == SystemClockSource.Pll1P && (h723.Pll1M == 0 || h723.Pll1P == 0 || h723.Pll1Q is 0u)) ||
+             (h723.SdmmcSource == SdmmcClockSource.Pll2R && (h723.Pll2M == 0 || h723.Pll2R == 0)) ||
+             (h723.UsbSource == UsbClockSource.Pll3Q && (h723.Pll3M == 0 || h723.Pll3P == 0 || h723.Pll3Q == 0 || h723.Pll3R == 0))));
 
     internal static string StripOscfgPrefix(string message)
     {
@@ -112,6 +114,26 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
                 continue;
             }
 
+            if (dev is Stm32H7UsbDevNode usb)
+            {
+                if (!zeroDiv && usb.Phy == UsbPhyKind.EmbeddedFs)
+                {
+                    uint fwUsbHz = Plan.UsbKernelHz(usb.Instance);
+                    if (!H723ClockPlan.IsUsbHzInRange(fwUsbHz))
+                    {
+                        throw new InvalidDataException(
+                            $"{FormatDeviceLoc(usb.Source)} OSCFG_CLOCK_CONFLICT: USB '{usb.Name}' ({usb.Instance.Name}) Embedded FS PHY requires a firmware 48 MHz +/- 0.25% USB clock (UsbSource = Hsi48, Pll3Q, or Pll1Q), got {fwUsbHz} Hz.");
+                    }
+                    uint devUsbHz = usb.Clock.HasZeroDivider() ? fwUsbHz : usb.Clock.Plan.UsbKernelHz(usb.Instance);
+                    if (devUsbHz != fwUsbHz)
+                    {
+                        throw new InvalidDataException(
+                            $"{FormatDeviceLoc(usb.Source)} OSCFG_CLOCK_CONFLICT: USB '{usb.Name}' ({usb.Instance.Name}) expects kernel clock {devUsbHz} Hz, which conflicts with firmware USB clock {fwUsbHz} Hz compiled from the main board.");
+                    }
+                }
+                continue;
+            }
+
             if (dev is not Stm32H7UartNode uart)
                 continue;
 
@@ -145,6 +167,10 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
 
         if (!zeroDiv && alsoSupport is not null)
         {
+            bool hasAnyUsbDev = allFirmwareDevices.Any(d => d is Stm32H7UsbDevNode);
+            bool hasOnlyUlpiUsbDev = hasAnyUsbDev &&
+                allFirmwareDevices.OfType<Stm32H7UsbDevNode>().All(u => u.Phy == UsbPhyKind.ExternalUlpiHs);
+
             foreach (var sup in alsoSupport)
             {
                 if (sup?.Driver?.ConfigSymbol == "STM32H7_SDMMC")
@@ -154,6 +180,15 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
                     {
                         throw new InvalidDataException(
                             $"{FormatDeviceLoc(Source)} OSCFG_CLOCK_CONFLICT: Firmware.AlsoSupport includes STM32H7_SDMMC, which requires an enabled firmware SDMMC kernel clock (SdmmcSource = Pll1Q or Pll2R), got 0 Hz.");
+                    }
+                }
+                else if (sup?.Driver?.ConfigSymbol == "STM32H7_USB_DEVICE" && !hasOnlyUlpiUsbDev)
+                {
+                    uint fwUsbHz = Plan.UsbKerHz;
+                    if (!H723ClockPlan.IsUsbHzInRange(fwUsbHz))
+                    {
+                        throw new InvalidDataException(
+                            $"{FormatDeviceLoc(Source)} OSCFG_CLOCK_CONFLICT: Firmware.AlsoSupport includes STM32H7_USB_DEVICE (FS capable), which requires a firmware 48 MHz +/- 0.25% USB clock (UsbSource = Hsi48, Pll3Q, or Pll1Q), got {fwUsbHz} Hz.");
                     }
                 }
             }
@@ -170,12 +205,22 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
         uint pllM = 0u;
         uint pllN = 0u;
         uint pllP = 0u;
+        uint pll1Q = 0u;
         uint pll2M = Plan is H723ClockPlan h7P2M ? h7P2M.Pll2M : 0u;
         uint pll2N = Plan is H723ClockPlan h7P2N ? h7P2N.Pll2N : 0u;
         uint pll2R = Plan is H723ClockPlan h7P2R ? h7P2R.Pll2R : 0u;
+        uint pll3M = Plan is H723ClockPlan h7P3M ? h7P3M.Pll3M : 0u;
+        uint pll3N = Plan is H723ClockPlan h7P3N ? h7P3N.Pll3N : 0u;
+        uint pll3P = Plan is H723ClockPlan h7P3P ? h7P3P.Pll3P : 0u;
+        uint pll3Q = Plan is H723ClockPlan h7P3Q ? h7P3Q.Pll3Q : 0u;
+        uint pll3R = Plan is H723ClockPlan h7P3R ? h7P3R.Pll3R : 0u;
         SdmmcClockSource sdmmcSrc = Plan is H723ClockPlan h7Sd && Enum.IsDefined(h7Sd.SdmmcSource)
             ? h7Sd.SdmmcSource
             : SdmmcClockSource.None;
+        UsbClockSource usbSrc = Plan is H723ClockPlan h7Usb && Enum.IsDefined(h7Usb.UsbSource)
+            ? h7Usb.UsbSource
+            : UsbClockSource.None;
+        bool usbCrsSync = Plan.UsbCrsSync;
         string pllSrcMacro = "RCC_PLLSOURCE_HSI";
         ulong pllSrcVal = 0UL;
         string sysSrcMacro = "RCC_SYSCLKSOURCE_HSI";
@@ -196,6 +241,8 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
                     pllN = n;
                 if (hal.TryGetValue("PLLP", out var sP) && uint.TryParse(sP, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint p))
                     pllP = p;
+                if (Plan is H723ClockPlan h7Q && h7Q.SystemSource == SystemClockSource.Pll1P)
+                    pll1Q = h7Q.EffectivePll1Q;
                 if (hal.TryGetValue("PLLSource", out var ps))
                 {
                     pllSrcMacro = ps;
@@ -225,6 +272,14 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
             _ => new CIdent("STM32H7_SDMMC_CLK_NONE", VariantHeader, 0UL, CIntKind.U32)
         };
 
+        CIdent usbSrcVal = usbSrc switch
+        {
+            UsbClockSource.Pll3Q => new CIdent("STM32H7_USB_CLK_PLL3Q", VariantHeader, 1UL, CIntKind.U32),
+            UsbClockSource.Hsi48 => new CIdent("STM32H7_USB_CLK_HSI48", VariantHeader, 2UL, CIntKind.U32),
+            UsbClockSource.Pll1Q => new CIdent("STM32H7_USB_CLK_PLL1Q", VariantHeader, 3UL, CIntKind.U32),
+            _ => new CIdent("STM32H7_USB_CLK_NONE", VariantHeader, 0UL, CIntKind.U32)
+        };
+
         CValue muxVal = muxFlags switch
         {
             0u => new CIdent("STM32H7_CLOCK_MUX_NONE", VariantHeader, 0UL, CIntKind.U32),
@@ -249,14 +304,22 @@ public sealed class Stm32H7ClockPlanAdapter : IClockPlan
                 new CField("pll1_m", new CInt(pllM, CIntKind.U32)),
                 new CField("pll1_n", new CInt(pllN, CIntKind.U32)),
                 new CField("pll1_p", new CInt(pllP, CIntKind.U32)),
+                new CField("pll1_q", new CInt(pll1Q, CIntKind.U32)),
                 new CField("pll2_m", new CInt(pll2M, CIntKind.U32)),
                 new CField("pll2_n", new CInt(pll2N, CIntKind.U32)),
                 new CField("pll2_r", new CInt(pll2R, CIntKind.U32)),
+                new CField("pll3_m", new CInt(pll3M, CIntKind.U32)),
+                new CField("pll3_n", new CInt(pll3N, CIntKind.U32)),
+                new CField("pll3_p", new CInt(pll3P, CIntKind.U32)),
+                new CField("pll3_q", new CInt(pll3Q, CIntKind.U32)),
+                new CField("pll3_r", new CInt(pll3R, CIntKind.U32)),
                 new CField("pll_source", new CIdent(pllSrcMacro, HalRccHeader, pllSrcVal, CIntKind.U32)),
                 new CField("sysclk_source", new CIdent(sysSrcMacro, HalRccHeader, sysSrcVal, CIntKind.U32)),
                 new CField("sdmmc_source", sdmmcSrcVal),
+                new CField("usb_source", usbSrcVal),
                 new CField("vos_scale", new CIdent(vosMacro, HalPwrExHeader, vosVal, CIntKind.U32)),
                 new CField("mux_flags", muxVal),
+                new CField("usb_crs_sync", new CBool(usbCrsSync)),
             ]);
     }
 

@@ -356,8 +356,75 @@ public sealed class TIMPeripheral : Peripheral
 }
 public sealed class USBPeripheral : Peripheral
 {
-    internal USBPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
+    internal USBPeripheral(
+        PartSelection part,
+        string name,
+        string instanceMacro,
+        string source,
+        uint instanceNumber = 0,
+        uint registerBase = 0,
+        string registerBaseMacro = "",
+        int irq = 0,
+        string irqMacro = "",
+        byte maxDeviceEndpoints = 0,
+        byte maxHostChannels = 0,
+        ushort fifoWords = 0,
+        bool hasEmbeddedFsPhy = false,
+        bool hasUlpiPhy = false,
+        uint dmaMasterId = 0,
+        string busGroupMacro = "",
+        ulong busGroupVal = 0,
+        string busPeriphMacro = "",
+        ulong busPeriphVal = 0,
+        string ulpiBusPeriphMacro = "",
+        ulong ulpiBusPeriphVal = 0,
+        string periphClkMacro = "",
+        ulong periphClkVal = 0,
+        string signalPrefix = "")
+        : base(part, name, instanceMacro, source)
+    {
+        InstanceNumber = instanceNumber;
+        RegisterBase = registerBase;
+        RegisterBaseMacro = registerBaseMacro;
+        InterruptNumber = irq;
+        IrqMacro = irqMacro;
+        MaxDeviceEndpoints = maxDeviceEndpoints;
+        MaxHostChannels = maxHostChannels;
+        FifoWords = fifoWords;
+        HasEmbeddedFsPhy = hasEmbeddedFsPhy;
+        HasUlpiPhy = hasUlpiPhy;
+        DmaMasterId = dmaMasterId;
+        BusGroupMacro = busGroupMacro;
+        BusGroupVal = busGroupVal;
+        BusPeriphMacro = busPeriphMacro;
+        BusPeriphVal = busPeriphVal;
+        UlpiBusPeriphMacro = ulpiBusPeriphMacro;
+        UlpiBusPeriphVal = ulpiBusPeriphVal;
+        PeriphClkMacro = periphClkMacro;
+        PeriphClkVal = periphClkVal;
+        SignalPrefix = signalPrefix;
+    }
+
+    public uint InstanceNumber { get; }
+    public uint RegisterBase { get; }
+    public string RegisterBaseMacro { get; }
+    public int InterruptNumber { get; }
+    public string IrqMacro { get; }
+    public byte MaxDeviceEndpoints { get; }
+    public byte MaxHostChannels { get; }
+    public ushort FifoWords { get; }
+    public bool HasEmbeddedFsPhy { get; }
+    public bool HasUlpiPhy { get; }
+    public uint DmaMasterId { get; }
+    public string BusGroupMacro { get; }
+    public ulong BusGroupVal { get; }
+    public string BusPeriphMacro { get; }
+    public ulong BusPeriphVal { get; }
+    public string UlpiBusPeriphMacro { get; }
+    public ulong UlpiBusPeriphVal { get; }
+    public string PeriphClkMacro { get; }
+    public ulong PeriphClkVal { get; }
+    public string SignalPrefix { get; }
 }
 public sealed class VREFBUFPeripheral : Peripheral
 {

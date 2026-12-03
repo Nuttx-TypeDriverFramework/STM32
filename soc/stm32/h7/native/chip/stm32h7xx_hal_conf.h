@@ -3,11 +3,23 @@
 
 #include <stdint.h>
 
+#if defined(__has_include)
+#  if __has_include(<nuttx/config.h>)
+#    include <nuttx/config.h>
+#  endif
+#endif
+
 #define HAL_MODULE_ENABLED
 #define HAL_UART_MODULE_ENABLED
 #define HAL_SPI_MODULE_ENABLED
 /* Opens stm32h7xx_ll_sdmmc.c compile gate only; HAL_SD state machine is unused ([D-9]) */
 #define HAL_SD_MODULE_ENABLED
+#ifdef CONFIG_STM32H7_USB_DEVICE
+/* Opens stm32h7xx_ll_usb.c and stm32h7xx_hal_pcd_ex.c compile gates only;
+ * stm32h7xx_hal_pcd.c is NOT compiled (ST LL Plan A).
+ */
+#  define HAL_PCD_MODULE_ENABLED
+#endif
 #define HAL_RCC_MODULE_ENABLED
 #define HAL_GPIO_MODULE_ENABLED
 #define HAL_CORTEX_MODULE_ENABLED
@@ -28,6 +40,7 @@ extern uint32_t g_stm32h7_hse_hz;
 #endif
 #define HSE_STARTUP_TIMEOUT             100UL
 #define HSI_VALUE                       UINT32_C(64000000)
+#define HSI48_VALUE                     UINT32_C(48000000)
 #define CSI_VALUE                       UINT32_C(4000000)
 #define LSE_VALUE                       UINT32_C(32768)
 #define LSE_STARTUP_TIMEOUT             5000UL
@@ -42,6 +55,7 @@ extern uint32_t g_stm32h7_hse_hz;
 #define USE_SDIO_TRANSCEIVER            0U
 #define USE_HAL_UART_REGISTER_CALLBACKS 0U
 #define USE_HAL_SPI_REGISTER_CALLBACKS  0U
+#define USE_HAL_PCD_REGISTER_CALLBACKS  0U
 
 #include <stm32h7xx_hal_flash.h>
 #include <stm32h7xx_hal_pwr.h>
@@ -52,6 +66,9 @@ extern uint32_t g_stm32h7_hse_hz;
 #include <stm32h7xx_hal_uart.h>
 #include <stm32h7xx_hal_spi.h>
 #include <stm32h7xx_ll_sdmmc.h>
+#ifdef CONFIG_STM32H7_USB_DEVICE
+#  include <stm32h7xx_hal_pcd.h>
+#endif
 
 #define assert_param(expr) ((void)0U)
 

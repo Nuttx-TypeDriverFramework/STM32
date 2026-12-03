@@ -219,6 +219,8 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
   uint32_t hz;
   bool use_pll1;
   bool use_pll2;
+  bool use_pll3;
+  bool use_hsi48;
 
   /* Park SYSCLK on HSI before reconfiguring inherited PLLs */
   if (__HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI)
@@ -276,15 +278,23 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
 
   use_pll1 = (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK);
   use_pll2 = (cfg->sdmmc_source == STM32H7_SDMMC_CLK_PLL2R);
+  use_pll3 = (cfg->usb_source == STM32H7_USB_CLK_PLL3Q);
+  use_hsi48 = (cfg->usb_source == STM32H7_USB_CLK_HSI48);
 
   memset(&g_osc_init, 0, sizeof(g_osc_init));
   g_osc_init.OscillatorType = RCC_OSCILLATORTYPE_HSI;
   g_osc_init.HSIState = RCC_HSI_DIV1;
   g_osc_init.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-  if ((use_pll1 || use_pll2) && cfg->pll_source == RCC_PLLSOURCE_HSE)
+  if ((use_pll1 || use_pll2 || use_pll3) && cfg->pll_source == RCC_PLLSOURCE_HSE)
     {
       g_osc_init.OscillatorType |= RCC_OSCILLATORTYPE_HSE;
       g_osc_init.HSEState = RCC_HSE_ON;
+    }
+
+  if (use_hsi48)
+    {
+      g_osc_init.OscillatorType |= RCC_OSCILLATORTYPE_HSI48;
+      g_osc_init.HSI48State = RCC_HSI48_ON;
     }
 
   if (use_pll1)
@@ -294,15 +304,23 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
            g_stm32h7_hse_hz : 64000000u) /
           (cfg->pll1_m > 0u ? cfg->pll1_m : 1u);
       uint64_t vco_hz = (uint64_t)pll_in_hz * (uint64_t)cfg->pll1_n;
-      uint32_t pll_q = (uint32_t)((vco_hz + 199999999ULL) / 200000000ULL);
+      uint32_t pll_q;
 
-      if (pll_q < 4u)
+      if (cfg->pll1_q >= 1u && cfg->pll1_q <= 128u)
         {
-          pll_q = 4u;
+          pll_q = cfg->pll1_q;
         }
-      if (pll_q > 128u)
+      else
         {
-          pll_q = 128u;
+          pll_q = (uint32_t)((vco_hz + 199999999ULL) / 200000000ULL);
+          if (pll_q < 4u)
+            {
+              pll_q = 4u;
+            }
+          if (pll_q > 128u)
+            {
+              pll_q = 128u;
+            }
         }
 
       g_osc_init.PLL.PLLState = RCC_PLL_ON;
@@ -440,9 +458,78 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
       g_periph_init.PLL2.PLL2FRACN = 0u;
     }
 
+  if (use_hsi48)
+    {
+      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_USB;
+      g_periph_init.UsbClockSelection = RCC_USBCLKSOURCE_HSI48;
+    }
+  else if (cfg->usb_source == STM32H7_USB_CLK_PLL1Q)
+    {
+      if (!use_pll1)
+        {
+          clock_failed(CLOCK_STAGE_PERIPH_MUX);
+        }
+
+      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_USB;
+      g_periph_init.UsbClockSelection = RCC_USBCLKSOURCE_PLL;
+    }
+  else if (use_pll3)
+    {
+      uint32_t pll3_in_hz =
+          (cfg->pll_source == RCC_PLLSOURCE_HSE ?
+           g_stm32h7_hse_hz : 64000000u) /
+          (cfg->pll3_m > 0u ? cfg->pll3_m : 1u);
+      uint64_t pll3_vco_hz = (uint64_t)pll3_in_hz * (uint64_t)cfg->pll3_n;
+
+      /* [D-5]: Require PLL3P >= 2 and PLL3R >= 2 so __HAL_RCC_PLL3_CONFIG
+       * never underflows (0U - 1U) into RCC->PLL3DIVR.
+       */
+      if (cfg->pll3_m == 0u || cfg->pll3_n < 4u ||
+          cfg->pll3_p < 2u || cfg->pll3_q == 0u || cfg->pll3_r < 2u)
+        {
+          clock_failed(CLOCK_STAGE_PERIPH_MUX);
+        }
+
+      if (!use_pll1 && !use_pll2)
+        {
+          __HAL_RCC_PLL_PLLSOURCE_CONFIG(cfg->pll_source);
+        }
+
+      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_USB;
+      g_periph_init.UsbClockSelection = RCC_USBCLKSOURCE_PLL3;
+      g_periph_init.PLL3.PLL3M = cfg->pll3_m;
+      g_periph_init.PLL3.PLL3N = cfg->pll3_n;
+      g_periph_init.PLL3.PLL3P = cfg->pll3_p;
+      g_periph_init.PLL3.PLL3Q = cfg->pll3_q;
+      g_periph_init.PLL3.PLL3R = cfg->pll3_r;
+      g_periph_init.PLL3.PLL3RGE = pll3_in_hz >= 8000000u ? RCC_PLL3VCIRANGE_3 :
+                                   pll3_in_hz >= 4000000u ? RCC_PLL3VCIRANGE_2 :
+                                   pll3_in_hz >= 2000000u ? RCC_PLL3VCIRANGE_1 :
+                                                            RCC_PLL3VCIRANGE_0;
+      g_periph_init.PLL3.PLL3VCOSEL =
+          (pll3_in_hz < 2000000u && pll3_vco_hz <= 420000000ULL) ?
+              RCC_PLL3VCOMEDIUM : RCC_PLL3VCOWIDE;
+      g_periph_init.PLL3.PLL3FRACN = 0u;
+    }
+
   if (HAL_RCCEx_PeriphCLKConfig(&g_periph_init) != HAL_OK)
     {
       clock_failed(CLOCK_STAGE_PERIPH_MUX);
+    }
+
+  if (use_hsi48 && cfg->usb_crs_sync)
+    {
+      RCC_CRSInitTypeDef crs;
+
+      __HAL_RCC_CRS_CLK_ENABLE();
+      memset(&crs, 0, sizeof(crs));
+      crs.Prescaler = RCC_CRS_SYNC_DIV1;
+      crs.Source = RCC_CRS_SYNC_SOURCE_USB1;
+      crs.Polarity = RCC_CRS_SYNC_POLARITY_RISING;
+      crs.ReloadValue = __HAL_RCC_CRS_RELOADVALUE_CALCULATE(48000000u, 1000u);
+      crs.ErrorLimitValue = RCC_CRS_ERRORLIMIT_DEFAULT;
+      crs.HSI48CalibrationValue = RCC_CRS_HSI48CALIBRATION_DEFAULT;
+      HAL_RCCEx_CRSConfig(&crs);
     }
 
   __HAL_RCC_D2SRAM1_CLK_ENABLE();

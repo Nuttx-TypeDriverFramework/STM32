@@ -27,16 +27,7 @@ struct stm32h7_sdmmc_driver_config
   bool                        removable;
   bool                        cd_active_low;
   bool                        wp_active_low;
-  stm32h7_pin_hw_entry        ck_pin;
   stm32h7_pin_hw_entry        cmd_pin;
-  stm32h7_pin_hw_entry        d0_pin;
-  const stm32h7_pin_hw_entry *d1_pin;              /* NULL in 1-bit mode */
-  const stm32h7_pin_hw_entry *d2_pin;
-  const stm32h7_pin_hw_entry *d3_pin;
-  const stm32h7_pin_hw_entry *d4_pin;              /* NULL in 1/4-bit mode */
-  const stm32h7_pin_hw_entry *d5_pin;
-  const stm32h7_pin_hw_entry *d6_pin;
-  const stm32h7_pin_hw_entry *d7_pin;
   const stm32h7_pin_hw_entry *cd_pin;              /* NULL when no hardware CD pin */
   const stm32h7_pin_hw_entry *wp_pin;              /* NULL when no hardware WP pin */
 };

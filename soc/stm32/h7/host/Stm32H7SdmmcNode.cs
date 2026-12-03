@@ -35,16 +35,7 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
             new CField("removable", new CBool(true)),
             new CField("cd_active_low", new CBool(true)),
             new CField("wp_active_low", new CBool(false)),
-            new CField("ck_pin", Stm32H7Providers.PinEntrySchema),
             new CField("cmd_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("d0_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("d1_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("d2_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("d3_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("d4_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("d5_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("d6_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("d7_pin", Stm32H7Providers.PinEntrySchema),
             new CField("cd_pin", Stm32H7Providers.PinEntrySchema),
             new CField("wp_pin", Stm32H7Providers.PinEntrySchema)
         ]);
@@ -223,6 +214,10 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
             {
                 entries.Add(BuildDetectPinEntry(cdPin, CdActiveLow));
                 pinKeys.Add(new ResourceKey("pin", cdPin.GpioName));
+                if (Removable)
+                {
+                    pinKeys.Add(new ResourceKey("exti-line", $"EXTI{cdPin.Line}"));
+                }
             }
 
             if (Wp is { } wpPin)
@@ -270,23 +265,7 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
             new CField("removable", new CBool(Removable)),
             new CField("cd_active_low", new CBool(CdActiveLow)),
             new CField("wp_active_low", new CBool(WpActiveLow)),
-            new CField("ck_pin", BuildCkPinEntry()),
             new CField("cmd_pin", BuildBusPinEntry(Cmd, Instance.Name + "_CMD")),
-            new CField("d0_pin", BuildBusPinEntry(D0, Instance.Name + "_D0")),
-            new CField("d1_pin", BusWidth is SdmmcBusWidth.Width4Bit or SdmmcBusWidth.Width8Bit && D1 is { } d1
-                ? BuildBusPinEntry(d1, Instance.Name + "_D1") : CNull.Value),
-            new CField("d2_pin", BusWidth is SdmmcBusWidth.Width4Bit or SdmmcBusWidth.Width8Bit && D2 is { } d2
-                ? BuildBusPinEntry(d2, Instance.Name + "_D2") : CNull.Value),
-            new CField("d3_pin", BusWidth is SdmmcBusWidth.Width4Bit or SdmmcBusWidth.Width8Bit && D3 is { } d3
-                ? BuildBusPinEntry(d3, Instance.Name + "_D3") : CNull.Value),
-            new CField("d4_pin", BusWidth == SdmmcBusWidth.Width8Bit && D4 is { } d4
-                ? BuildBusPinEntry(d4, Instance.Name + "_D4") : CNull.Value),
-            new CField("d5_pin", BusWidth == SdmmcBusWidth.Width8Bit && D5 is { } d5
-                ? BuildBusPinEntry(d5, Instance.Name + "_D5") : CNull.Value),
-            new CField("d6_pin", BusWidth == SdmmcBusWidth.Width8Bit && D6 is { } d6
-                ? BuildBusPinEntry(d6, Instance.Name + "_D6") : CNull.Value),
-            new CField("d7_pin", BusWidth == SdmmcBusWidth.Width8Bit && D7 is { } d7
-                ? BuildBusPinEntry(d7, Instance.Name + "_D7") : CNull.Value),
             new CField("cd_pin", Cd is { } cdPin ? BuildDetectPinEntry(cdPin, CdActiveLow) : CNull.Value),
             new CField("wp_pin", Wp is { } wpPin ? BuildDetectPinEntry(wpPin, WpActiveLow) : CNull.Value)
         ]);

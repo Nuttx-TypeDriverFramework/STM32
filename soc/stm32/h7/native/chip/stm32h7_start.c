@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <stm32h7_cmsis.h>
 #include <stm32h7xx_ll_bus.h>
+#include <stm32h7xx_ll_rcc.h>
 
 extern uint8_t _sbss[];
 extern uint8_t _ebss[];
@@ -60,6 +61,12 @@ extern struct timer_lowerhalf_s *systick_initialize(bool coreclk,
                                                     int minor);
 #endif
 extern void irq_initialize(void);
+
+#if defined(CONFIG_DEBUG_FEATURES) && defined(CONFIG_ARCH_LOWPUTC)
+#  define showprogress(c) up_putc(c)
+#else
+#  define showprogress(c) do { } while (0)
+#endif
 
 static spinlock_t g_bus_clk_lock = SP_UNLOCKED;
 
@@ -363,9 +370,15 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
 #endif
   hal_reanchor_clock_hz(g_core_clock_hz);
 
+#if defined(CONFIG_TYPED_DRIVER_FRAMEWORK) && defined(CONFIG_OS_UART)
+  stm32h7_early_uart_init(&g_stm32h7_early_uart_config);
+#endif
+  showprogress('A');
+
   mpu_reset();
   stm32h7_configure_mpu();
   HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+  showprogress('B');
 
 #ifdef CONFIG_ARMV7M_ITCM
   SCB->ITCMCR = (SCB->ITCMCR & ~(SCB_ITCMCR_EN_Msk | SCB_ITCMCR_RMW_Msk |
@@ -374,13 +387,16 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
 #else
   SCB->ITCMCR &= ~SCB_ITCMCR_EN_Msk;
 #endif
-  /* Keep Cortex-M7 128 KB DTCM enabled so .dtcm_bss / CPU-tight buffers work */
+  /* Keep Cortex-M7 128 KB DTCM enabled with atomic 39-bit ECC RMW enabled
+   * so sub-word byte/halfword writes to .dtcm_bss preserve ECC checkbits.
+   */
   SCB->DTCMCR = (SCB->DTCMCR & ~(SCB_DTCMCR_EN_Msk | SCB_DTCMCR_RMW_Msk |
                                  SCB_DTCMCR_RETEN_Msk)) |
-                SCB_DTCMCR_EN_Msk | SCB_DTCMCR_RETEN_Msk;
+                SCB_DTCMCR_EN_Msk | SCB_DTCMCR_RMW_Msk | SCB_DTCMCR_RETEN_Msk;
   __DSB();
   __ISB();
   clear_range(_sdtcm_bss, _edtcm_bss);
+  showprogress('C');
 
   /* Disable FMC Bank1 before enabling I/D-Cache to prevent speculative stalls */
   if (!LL_AHB3_GRP1_IsEnabledClock(LL_AHB3_GRP1_PERIPH_FMC))
@@ -406,10 +422,7 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
   __DSB();
   up_enable_dcache();
 #endif
-
-#if defined(CONFIG_TYPED_DRIVER_FRAMEWORK) && defined(CONFIG_OS_UART)
-  stm32h7_early_uart_init(&g_stm32h7_early_uart_config);
-#endif
+  showprogress('D');
 
   /* Register SoC platform lifecycle hooks before nx_start() enters
    * board_late_initialize():
@@ -428,6 +441,9 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
 #ifdef CONFIG_ARCH_PERF_EVENTS
   up_perf_init((void *)(uintptr_t)g_core_clock_hz);
 #endif
+  showprogress('E');
+  showprogress('\r');
+  showprogress('\n');
   nx_start();
 }
 
@@ -497,7 +513,8 @@ bool stm32h7_ll_bus_clock_control(uint8_t bus_group, uint32_t periph_mask,
 static uint32_t hal_pll2_q_hz(void)
 {
   PLL2_ClocksTypeDef pll2;
-  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL2RDY))
+  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL2RDY) ||
+      !LL_RCC_PLL2Q_IsEnabled())
     {
       return 0u;
     }
@@ -509,7 +526,8 @@ static uint32_t hal_pll2_q_hz(void)
 static uint32_t hal_pll3_q_hz(void)
 {
   PLL3_ClocksTypeDef pll3;
-  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL3RDY))
+  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL3RDY) ||
+      !LL_RCC_PLL3Q_IsEnabled())
     {
       return 0u;
     }
@@ -536,7 +554,8 @@ static uint32_t hal_hsi_ker_hz(void)
 static uint32_t hal_pll1_q_hz(void)
 {
   PLL1_ClocksTypeDef pll1;
-  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLLRDY))
+  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLLRDY) ||
+      !LL_RCC_PLL1Q_IsEnabled())
     {
       return 0u;
     }
@@ -548,7 +567,8 @@ static uint32_t hal_pll1_q_hz(void)
 static uint32_t hal_pll2_p_hz(void)
 {
   PLL2_ClocksTypeDef pll2;
-  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL2RDY))
+  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL2RDY) ||
+      !LL_RCC_PLL2P_IsEnabled())
     {
       return 0u;
     }
@@ -560,7 +580,8 @@ static uint32_t hal_pll2_p_hz(void)
 static uint32_t hal_pll2_r_hz(void)
 {
   PLL2_ClocksTypeDef pll2;
-  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL2RDY))
+  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL2RDY) ||
+      !LL_RCC_PLL2R_IsEnabled())
     {
       return 0u;
     }
@@ -572,7 +593,8 @@ static uint32_t hal_pll2_r_hz(void)
 static uint32_t hal_pll3_p_hz(void)
 {
   PLL3_ClocksTypeDef pll3;
-  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL3RDY))
+  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL3RDY) ||
+      !LL_RCC_PLL3P_IsEnabled())
     {
       return 0u;
     }
@@ -823,33 +845,10 @@ static int stm32h7_timer_maxtimeout(struct timer_lowerhalf_s *lower,
   return g_systick_inner->ops->maxtimeout(g_systick_inner, maxtimeout);
 }
 
-static int stm32h7_timer_tick_getstatus(struct timer_lowerhalf_s *lower,
-                                        struct timer_status_s *status)
-{
-  (void)lower;
-  return g_systick_inner->ops->tick_getstatus != NULL ?
-         g_systick_inner->ops->tick_getstatus(g_systick_inner, status) :
-         g_systick_inner->ops->getstatus(g_systick_inner, status);
-}
-
-static int stm32h7_timer_tick_settimeout(struct timer_lowerhalf_s *lower,
-                                         uint32_t timeout)
-{
-  (void)lower;
-  return g_systick_inner->ops->tick_settimeout != NULL ?
-         g_systick_inner->ops->tick_settimeout(g_systick_inner, timeout) :
-         g_systick_inner->ops->settimeout(g_systick_inner, timeout);
-}
-
-static int stm32h7_timer_tick_maxtimeout(struct timer_lowerhalf_s *lower,
-                                         uint32_t *maxtimeout)
-{
-  (void)lower;
-  return g_systick_inner->ops->tick_maxtimeout != NULL ?
-         g_systick_inner->ops->tick_maxtimeout(g_systick_inner, maxtimeout) :
-         g_systick_inner->ops->maxtimeout(g_systick_inner, maxtimeout);
-}
-
+/* Leave tick_* callbacks NULL to match arm_systick.c so NuttX's TIMER_TICK_*
+ * macros invoke timer_tick_*() and convert ticks <-> microseconds via
+ * TICK2USEC()/USEC2TICK() instead of passing raw tick counts as microseconds.
+ */
 static const struct timer_ops_s g_stm32h7_timer_ops =
 {
   .start           = stm32h7_timer_start,
@@ -858,10 +857,7 @@ static const struct timer_ops_s g_stm32h7_timer_ops =
   .settimeout      = stm32h7_timer_settimeout,
   .setcallback     = stm32h7_timer_setcallback,
   .ioctl           = stm32h7_timer_ioctl,
-  .maxtimeout      = stm32h7_timer_maxtimeout,
-  .tick_getstatus  = stm32h7_timer_tick_getstatus,
-  .tick_settimeout = stm32h7_timer_tick_settimeout,
-  .tick_maxtimeout = stm32h7_timer_tick_maxtimeout
+  .maxtimeout      = stm32h7_timer_maxtimeout
 };
 
 static struct timer_lowerhalf_s g_stm32h7_timer_wrapper =

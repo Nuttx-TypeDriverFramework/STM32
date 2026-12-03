@@ -47,6 +47,23 @@ os_result stm32h7_gpio_set_claimed_pin_open_drain(uint32_t port_index,
                                                   uint32_t line,
                                                   bool open_drain);
 
+typedef enum stm32h7_exti_edge
+{
+  STM32H7_EXTI_RISING  = 1u,
+  STM32H7_EXTI_FALLING = 2u,
+  STM32H7_EXTI_BOTH    = 3u
+} stm32h7_exti_edge;
+
+typedef void (*stm32h7_exti_cb_t)(uint32_t line, void *arg);
+
+os_result stm32h7_gpio_exti_attach(uint32_t port_index,
+                                   uint32_t line,
+                                   stm32h7_exti_edge edge,
+                                   uint8_t irq_priority,
+                                   stm32h7_exti_cb_t cb,
+                                   void *arg);
+void stm32h7_gpio_exti_detach(uint32_t port_index, uint32_t line);
+
 #endif /* USE_HAL_DRIVER */
 
 #ifdef __cplusplus

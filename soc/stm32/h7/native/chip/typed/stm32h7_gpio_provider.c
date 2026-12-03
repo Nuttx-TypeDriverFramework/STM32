@@ -3,6 +3,7 @@
 #include <nuttx/irq.h>
 #include <nuttx/spinlock.h>
 #include <nuttx/typed/provider.h>
+#include <arch/chip/irq.h>
 #include <arch/chip/stm32h7_gpio.h>
 #ifdef CONFIG_OS_UART
 #  include <arch/chip/stm32h7_uart_early.h>
@@ -13,7 +14,9 @@
 #include <stdint.h>
 #include <stm32h7_cmsis.h>
 #include <stm32h7xx_ll_bus.h>
+#include <stm32h7xx_ll_exti.h>
 #include <stm32h7xx_ll_gpio.h>
+#include <stm32h7xx_ll_system.h>
 
 /* Lock C <-> C# Stm32H7Providers.cs GPIO mode/pull/speed numeric parity */
 _Static_assert(GPIO_MODE_INPUT     == 0UL,  "GPIO_MODE_INPUT mismatch");
@@ -22,14 +25,27 @@ _Static_assert(GPIO_MODE_AF_PP     == 2UL,  "GPIO_MODE_AF_PP mismatch");
 _Static_assert(GPIO_MODE_OUTPUT_OD == 17UL, "GPIO_MODE_OUTPUT_OD mismatch");
 _Static_assert(GPIO_MODE_AF_OD     == 18UL, "GPIO_MODE_AF_OD mismatch");
 
-#define GPIO_RESULT(c)         ((os_result){ (c), OS_DOMAIN_GPIO, 0u, 0u })
-#define STM32H7_MAX_GPIO_PORTS 11u
+#define GPIO_RESULT(c)          ((os_result){ (c), OS_DOMAIN_GPIO, 0u, 0u })
+#define STM32H7_MAX_GPIO_PORTS  11u
+#define STM32H7_EXTI_LINE_COUNT 16u
+#define STM32H7_EXTI_VEC_COUNT  7u
+
+typedef struct stm32h7_exti_slot
+{
+  stm32h7_exti_cb_t cb;
+  void             *arg;
+  uint8_t           port_index;
+  uint8_t           irq_priority;
+  bool              attached;
+} stm32h7_exti_slot;
 
 struct stm32h7_gpio_state
 {
-  spinlock_t lock;
-  uint16_t   device_claimed_mask[STM32H7_MAX_GPIO_PORTS];
-  uint16_t   early_console_mask[STM32H7_MAX_GPIO_PORTS];
+  spinlock_t        lock;
+  uint16_t          device_claimed_mask[STM32H7_MAX_GPIO_PORTS];
+  uint16_t          early_console_mask[STM32H7_MAX_GPIO_PORTS];
+  stm32h7_exti_slot exti_slots[STM32H7_EXTI_LINE_COUNT];
+  uint8_t           exti_vec_refcount[STM32H7_EXTI_VEC_COUNT];
 };
 
 static struct stm32h7_gpio_state g_gpio_state =
@@ -42,6 +58,13 @@ typedef struct stm32h7_gpio_port_desc
   GPIO_TypeDef *port;
   uint32_t ahb4_periph;
 } stm32h7_gpio_port_desc;
+
+typedef struct stm32h7_exti_vec_desc
+{
+  IRQn_Type irqn;
+  uint8_t   line_lo;
+  uint8_t   line_hi;
+} stm32h7_exti_vec_desc;
 
 static const stm32h7_gpio_port_desc k_gpio_ports[STM32H7_MAX_GPIO_PORTS] =
 {
@@ -60,6 +83,56 @@ static const stm32h7_gpio_port_desc k_gpio_ports[STM32H7_MAX_GPIO_PORTS] =
 #endif
   { GPIOJ, LL_AHB4_GRP1_PERIPH_GPIOJ },
   { GPIOK, LL_AHB4_GRP1_PERIPH_GPIOK }
+};
+
+static const uint32_t k_syscfg_exti_ports[STM32H7_MAX_GPIO_PORTS] =
+{
+  LL_SYSCFG_EXTI_PORTA,
+  LL_SYSCFG_EXTI_PORTB,
+  LL_SYSCFG_EXTI_PORTC,
+  LL_SYSCFG_EXTI_PORTD,
+  LL_SYSCFG_EXTI_PORTE,
+  LL_SYSCFG_EXTI_PORTF,
+  LL_SYSCFG_EXTI_PORTG,
+  LL_SYSCFG_EXTI_PORTH,
+#ifdef LL_SYSCFG_EXTI_PORTI
+  LL_SYSCFG_EXTI_PORTI,
+#else
+  0u,
+#endif
+  LL_SYSCFG_EXTI_PORTJ,
+  LL_SYSCFG_EXTI_PORTK
+};
+
+static const uint32_t k_syscfg_exti_lines[STM32H7_EXTI_LINE_COUNT] =
+{
+  LL_SYSCFG_EXTI_LINE0,  LL_SYSCFG_EXTI_LINE1,
+  LL_SYSCFG_EXTI_LINE2,  LL_SYSCFG_EXTI_LINE3,
+  LL_SYSCFG_EXTI_LINE4,  LL_SYSCFG_EXTI_LINE5,
+  LL_SYSCFG_EXTI_LINE6,  LL_SYSCFG_EXTI_LINE7,
+  LL_SYSCFG_EXTI_LINE8,  LL_SYSCFG_EXTI_LINE9,
+  LL_SYSCFG_EXTI_LINE10, LL_SYSCFG_EXTI_LINE11,
+  LL_SYSCFG_EXTI_LINE12, LL_SYSCFG_EXTI_LINE13,
+  LL_SYSCFG_EXTI_LINE14, LL_SYSCFG_EXTI_LINE15
+};
+
+static const uint32_t k_ll_exti_lines[STM32H7_EXTI_LINE_COUNT] =
+{
+  LL_EXTI_LINE_0,  LL_EXTI_LINE_1,  LL_EXTI_LINE_2,  LL_EXTI_LINE_3,
+  LL_EXTI_LINE_4,  LL_EXTI_LINE_5,  LL_EXTI_LINE_6,  LL_EXTI_LINE_7,
+  LL_EXTI_LINE_8,  LL_EXTI_LINE_9,  LL_EXTI_LINE_10, LL_EXTI_LINE_11,
+  LL_EXTI_LINE_12, LL_EXTI_LINE_13, LL_EXTI_LINE_14, LL_EXTI_LINE_15
+};
+
+static const stm32h7_exti_vec_desc k_exti_vecs[STM32H7_EXTI_VEC_COUNT] =
+{
+  { EXTI0_IRQn,     0u,  0u },
+  { EXTI1_IRQn,     1u,  1u },
+  { EXTI2_IRQn,     2u,  2u },
+  { EXTI3_IRQn,     3u,  3u },
+  { EXTI4_IRQn,     4u,  4u },
+  { EXTI9_5_IRQn,   5u,  9u },
+  { EXTI15_10_IRQn, 10u, 15u }
 };
 
 GPIO_TypeDef *stm32h7_gpio_port_by_index(uint32_t port_index)
@@ -323,6 +396,274 @@ os_result stm32h7_gpio_set_claimed_pin_open_drain(uint32_t port_index,
   return OS_RESULT_OK;
 }
 
+static uint32_t exti_line_to_vec_idx(uint32_t line)
+{
+  if (line <= 4u)
+    {
+      return line;
+    }
+
+  if (line <= 9u)
+    {
+      return 5u;
+    }
+
+  return 6u;
+}
+
+static uint32_t pin_mask_to_line(uint32_t pin_mask)
+{
+  uint32_t line = 0u;
+
+  while (line < STM32H7_EXTI_LINE_COUNT &&
+         (pin_mask & (UINT32_C(1) << line)) == 0u)
+    {
+      line++;
+    }
+
+  return line;
+}
+
+static int stm32h7_exti_isr(int nuttx_irq, void *context, void *arg)
+{
+  uint32_t vec_idx = (uint32_t)(uintptr_t)arg;
+  const stm32h7_exti_vec_desc *vec;
+  uint32_t line;
+
+  (void)nuttx_irq;
+  (void)context;
+
+  if (vec_idx >= STM32H7_EXTI_VEC_COUNT)
+    {
+      return 0;
+    }
+
+  vec = &k_exti_vecs[vec_idx];
+  for (line = (uint32_t)vec->line_lo; line <= (uint32_t)vec->line_hi; line++)
+    {
+      uint32_t ll_mask = k_ll_exti_lines[line];
+      stm32h7_exti_cb_t cb = NULL;
+      void *cb_arg = NULL;
+      irqstate_t flags;
+
+      if (LL_EXTI_IsEnabledIT_0_31(ll_mask) == 0u ||
+          LL_EXTI_IsActiveFlag_0_31(ll_mask) == 0u)
+        {
+          continue;
+        }
+
+      LL_EXTI_ClearFlag_0_31(ll_mask);
+
+      flags = spin_lock_irqsave(&g_gpio_state.lock);
+      if (g_gpio_state.exti_slots[line].attached)
+        {
+          cb = g_gpio_state.exti_slots[line].cb;
+          cb_arg = g_gpio_state.exti_slots[line].arg;
+        }
+      spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+
+      if (cb != NULL)
+        {
+          cb(line, cb_arg);
+        }
+    }
+
+  return 0;
+}
+
+static void exti_detach_locked(uint32_t port_index, uint32_t line)
+{
+  uint32_t ll_mask;
+  uint32_t vec_idx;
+  const stm32h7_exti_vec_desc *vec;
+
+  if (port_index >= STM32H7_MAX_GPIO_PORTS || line >= STM32H7_EXTI_LINE_COUNT)
+    {
+      return;
+    }
+
+  if (!g_gpio_state.exti_slots[line].attached ||
+      g_gpio_state.exti_slots[line].port_index != (uint8_t)port_index)
+    {
+      return;
+    }
+
+  ll_mask = k_ll_exti_lines[line];
+  LL_EXTI_DisableIT_0_31(ll_mask);
+  LL_EXTI_DisableRisingTrig_0_31(ll_mask);
+  LL_EXTI_DisableFallingTrig_0_31(ll_mask);
+  LL_EXTI_ClearFlag_0_31(ll_mask);
+
+  g_gpio_state.exti_slots[line].cb           = NULL;
+  g_gpio_state.exti_slots[line].arg          = NULL;
+  g_gpio_state.exti_slots[line].port_index   = 0u;
+  g_gpio_state.exti_slots[line].irq_priority = 0u;
+  g_gpio_state.exti_slots[line].attached     = false;
+
+  vec_idx = exti_line_to_vec_idx(line);
+  vec = &k_exti_vecs[vec_idx];
+  if (g_gpio_state.exti_vec_refcount[vec_idx] > 0u)
+    {
+      g_gpio_state.exti_vec_refcount[vec_idx]--;
+      if (g_gpio_state.exti_vec_refcount[vec_idx] == 0u)
+        {
+          HAL_NVIC_DisableIRQ(vec->irqn);
+          HAL_NVIC_ClearPendingIRQ(vec->irqn);
+          (void)irq_detach(ARMV7M_IRQ_NUMBER((uint32_t)vec->irqn));
+        }
+      else
+        {
+          uint8_t min_prio = 15u;
+          uint32_t l;
+
+          for (l = (uint32_t)vec->line_lo; l <= (uint32_t)vec->line_hi; l++)
+            {
+              if (g_gpio_state.exti_slots[l].attached &&
+                  g_gpio_state.exti_slots[l].irq_priority < min_prio)
+                {
+                  min_prio = g_gpio_state.exti_slots[l].irq_priority;
+                }
+            }
+          HAL_NVIC_SetPriority(vec->irqn, min_prio, 0u);
+        }
+    }
+}
+
+os_result stm32h7_gpio_exti_attach(uint32_t port_index,
+                                   uint32_t line,
+                                   stm32h7_exti_edge edge,
+                                   uint8_t irq_priority,
+                                   stm32h7_exti_cb_t cb,
+                                   void *arg)
+{
+  uint32_t edge_bits = (uint32_t)edge;
+  uint32_t ll_mask;
+  uint32_t vec_idx;
+  const stm32h7_exti_vec_desc *vec;
+  uint16_t bit;
+  irqstate_t flags;
+
+  if (port_index >= STM32H7_MAX_GPIO_PORTS ||
+      k_gpio_ports[port_index].port == NULL ||
+      line >= STM32H7_EXTI_LINE_COUNT ||
+      cb == NULL ||
+      edge_bits < (uint32_t)STM32H7_EXTI_RISING ||
+      edge_bits > (uint32_t)STM32H7_EXTI_BOTH ||
+      irq_priority < 8u || irq_priority > 15u)
+    {
+      return GPIO_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  bit = (uint16_t)(1u << line);
+  ll_mask = k_ll_exti_lines[line];
+  vec_idx = exti_line_to_vec_idx(line);
+  vec = &k_exti_vecs[vec_idx];
+
+  flags = spin_lock_irqsave(&g_gpio_state.lock);
+  if ((g_gpio_state.device_claimed_mask[port_index] & bit) == 0u)
+    {
+      spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+      return GPIO_RESULT(OS_CONFIG_CONFLICT);
+    }
+
+  if (g_gpio_state.exti_slots[line].attached)
+    {
+      spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+      return GPIO_RESULT(OS_BUSY);
+    }
+
+  if (!stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_APB4_GRP1,
+                                    LL_APB4_GRP1_PERIPH_SYSCFG,
+                                    true, false))
+    {
+      spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+      return GPIO_RESULT(OS_IO_ERROR);
+    }
+
+  LL_EXTI_DisableIT_0_31(ll_mask);
+  LL_SYSCFG_SetEXTISource(k_syscfg_exti_ports[port_index],
+                          k_syscfg_exti_lines[line]);
+
+  if ((edge_bits & (uint32_t)STM32H7_EXTI_RISING) != 0u)
+    {
+      LL_EXTI_EnableRisingTrig_0_31(ll_mask);
+    }
+  else
+    {
+      LL_EXTI_DisableRisingTrig_0_31(ll_mask);
+    }
+
+  if ((edge_bits & (uint32_t)STM32H7_EXTI_FALLING) != 0u)
+    {
+      LL_EXTI_EnableFallingTrig_0_31(ll_mask);
+    }
+  else
+    {
+      LL_EXTI_DisableFallingTrig_0_31(ll_mask);
+    }
+
+  LL_EXTI_ClearFlag_0_31(ll_mask);
+
+  if (g_gpio_state.exti_vec_refcount[vec_idx] == 0u)
+    {
+      HAL_NVIC_SetPriority(vec->irqn, irq_priority, 0u);
+      if (irq_attach(ARMV7M_IRQ_NUMBER((uint32_t)vec->irqn),
+                     stm32h7_exti_isr,
+                     (void *)(uintptr_t)vec_idx) < 0)
+        {
+          LL_EXTI_DisableRisingTrig_0_31(ll_mask);
+          LL_EXTI_DisableFallingTrig_0_31(ll_mask);
+          LL_EXTI_ClearFlag_0_31(ll_mask);
+          spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+          return GPIO_RESULT(OS_IO_ERROR);
+        }
+
+      HAL_NVIC_ClearPendingIRQ(vec->irqn);
+      HAL_NVIC_EnableIRQ(vec->irqn);
+    }
+  else
+    {
+      uint8_t min_prio = irq_priority;
+      uint32_t l;
+
+      for (l = (uint32_t)vec->line_lo; l <= (uint32_t)vec->line_hi; l++)
+        {
+          if (g_gpio_state.exti_slots[l].attached &&
+              g_gpio_state.exti_slots[l].irq_priority < min_prio)
+            {
+              min_prio = g_gpio_state.exti_slots[l].irq_priority;
+            }
+        }
+      HAL_NVIC_SetPriority(vec->irqn, min_prio, 0u);
+    }
+
+  g_gpio_state.exti_slots[line].cb           = cb;
+  g_gpio_state.exti_slots[line].arg          = arg;
+  g_gpio_state.exti_slots[line].port_index   = (uint8_t)port_index;
+  g_gpio_state.exti_slots[line].irq_priority = irq_priority;
+  g_gpio_state.exti_slots[line].attached     = true;
+  g_gpio_state.exti_vec_refcount[vec_idx]++;
+
+  LL_EXTI_ClearFlag_0_31(ll_mask);
+  LL_EXTI_EnableIT_0_31(ll_mask);
+  spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+  return OS_RESULT_OK;
+}
+
+void stm32h7_gpio_exti_detach(uint32_t port_index, uint32_t line)
+{
+  irqstate_t flags;
+
+  if (port_index >= STM32H7_MAX_GPIO_PORTS || line >= STM32H7_EXTI_LINE_COUNT)
+    {
+      return;
+    }
+
+  flags = spin_lock_irqsave(&g_gpio_state.lock);
+  exti_detach_locked(port_index, line);
+  spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+}
+
 static os_result gpio_apply(const struct stm32h7_gpio_config *hw)
 {
   bool reclaim_early = false;
@@ -420,6 +761,7 @@ static os_result gpio_release(const struct stm32h7_gpio_config *hw)
           continue;
         }
 
+      exti_detach_locked(e->port_index, pin_mask_to_line(e->pin_mask));
       g_gpio_state.device_claimed_mask[e->port_index] &= (uint16_t)~e->pin_mask;
       if ((g_gpio_state.early_console_mask[e->port_index] & e->pin_mask) == 0u)
         {

@@ -38,8 +38,11 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
     public uint Pll3Q { get; init; }
     public uint Pll3R { get; init; }
     public UsbClockSource UsbSource { get; init; } = UsbClockSource.None;
+    public override FmcClockSource FmcSource { get; init; } = FmcClockSource.D1Hclk;
     public bool HasLseCrystal { get; init; }
     public bool UsbHostClockRequired { get; init; }
+
+    private bool UsesPll2R => SdmmcSource == SdmmcClockSource.Pll2R || FmcSource == FmcClockSource.Pll2R;
 
     public override uint CpuHz => SystemHz / CpuDivider;
     public override uint HclkHz => CpuHz / AhbDivider;
@@ -49,8 +52,8 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
     public uint Pclk4Hz => HclkHz / Apb4Divider;
     public uint EffectivePll1Q => Pll1Q ?? Math.Clamp((uint)((VcoHz + 199_999_999UL) / 200_000_000UL), 4u, 128u);
     public uint Pll1QHz => SystemSource == SystemClockSource.Hsi || EffectivePll1Q == 0u ? 0u : (uint)(VcoHz / EffectivePll1Q);
-    public uint Pll2RHz => SdmmcSource != SdmmcClockSource.Pll2R || Pll2R == 0 ? 0u : (uint)(Pll2VcoHz / Pll2R);
-    public uint Pll3QHz => UsbSource != UsbClockSource.Pll3Q || Pll3Q == 0 ? 0u : (uint)(Pll3VcoHz / Pll3Q);
+    public uint Pll2RHz => !UsesPll2R || Pll2M == 0 || Pll2R == 0 ? 0u : (uint)(Pll2VcoHz / Pll2R);
+    public uint Pll3QHz => UsbSource != UsbClockSource.Pll3Q || Pll3M == 0 || Pll3Q == 0 ? 0u : (uint)(Pll3VcoHz / Pll3Q);
     public override uint SdmmcKerHz => SdmmcSource switch
     {
         SdmmcClockSource.Pll1Q => Pll1QHz,
@@ -62,6 +65,14 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
         UsbClockSource.Hsi48 => Hsi48Hz,
         UsbClockSource.Pll3Q => Pll3QHz,
         UsbClockSource.Pll1Q => Pll1QHz,
+        _ => 0u
+    };
+    public override uint FmcKerHz => FmcSource switch
+    {
+        FmcClockSource.D1Hclk => HclkHz,
+        FmcClockSource.Pll1Q => Pll1QHz,
+        FmcClockSource.Pll2R => Pll2RHz,
+        FmcClockSource.Clkp => HsiHz,
         _ => 0u
     };
     public override bool UsbCrsSync => UsbSource == UsbClockSource.Hsi48;
@@ -89,7 +100,8 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
     {
         static bool CoreDivider(uint divider) => divider is 1 or 2 or 4 or 8 or 16 or 64 or 128 or 256 or 512;
         if (!Enum.IsDefined(Pll1Source) || !Enum.IsDefined(SystemSource) ||
-            !Enum.IsDefined(SdmmcSource) || !Enum.IsDefined(UsbSource))
+            !Enum.IsDefined(SdmmcSource) || !Enum.IsDefined(UsbSource) ||
+            !Enum.IsDefined(FmcSource))
             throw new InvalidDataException("OSCFG_CLOCK: invalid H723 clock source enum");
         if (SystemSource == SystemClockSource.Pll1P)
         {
@@ -114,10 +126,13 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
         {
             if (SystemSource != SystemClockSource.Pll1P || Pll1QHz == 0 || Pll1QHz > 200_000_000u)
                 throw new InvalidDataException("OSCFG_CLOCK: SdmmcSource=Pll1Q requires SystemSource=Pll1P and PLL1Q <= 200 MHz");
-            if (Pll2M != 0 || Pll2N != 0 || Pll2R != 0)
-                throw new InvalidDataException("OSCFG_CLOCK: Pll2M/Pll2N/Pll2R must be 0 unless SdmmcSource=Pll2R");
         }
-        else if (SdmmcSource == SdmmcClockSource.Pll2R)
+        if (FmcSource == FmcClockSource.Pll1Q)
+        {
+            if (SystemSource != SystemClockSource.Pll1P || Pll1QHz == 0 || Pll1QHz > 275_000_000u)
+                throw new InvalidDataException("OSCFG_CLOCK: FmcSource=Pll1Q requires SystemSource=Pll1P and PLL1Q <= 275 MHz");
+        }
+        if (UsesPll2R)
         {
             if ((Pll1Source == Pll1ClockSource.HseCrystal && HseCrystalHz == 0) ||
                 Pll2M is < 1 or > 63 || Pll2N is < 4 or > 512 || Pll2R is < 1 or > 128 ||
@@ -129,12 +144,13 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
             bool validVco = pll2InHz < 2_000_000u
                 ? Pll2VcoHz is >= 150_000_000UL and <= 420_000_000UL
                 : Pll2VcoHz is >= 192_000_000UL and <= 836_000_000UL;
-            if (!validVco || (Pll2VcoHz + Pll2R - 1UL) / Pll2R > 200_000_000UL || Pll2RHz == 0u)
-                throw new InvalidDataException("OSCFG_CLOCK: PLL2 VCO out of H723 range or PLL2R output exceeds 200 MHz SDMMC limit");
+            ulong pll2rCeiling = SdmmcSource == SdmmcClockSource.Pll2R ? 200_000_000UL : 275_000_000UL;
+            if (!validVco || (Pll2VcoHz + Pll2R - 1UL) / Pll2R > pll2rCeiling || Pll2RHz == 0u)
+                throw new InvalidDataException($"OSCFG_CLOCK: PLL2 VCO out of H723 range or PLL2R output exceeds {pll2rCeiling / 1_000_000UL} MHz limit");
         }
         else if (Pll2M != 0 || Pll2N != 0 || Pll2R != 0)
         {
-            throw new InvalidDataException("OSCFG_CLOCK: Pll2M/Pll2N/Pll2R must be 0 unless SdmmcSource=Pll2R");
+            throw new InvalidDataException("OSCFG_CLOCK: Pll2M/Pll2N/Pll2R must be 0 unless SdmmcSource=Pll2R or FmcSource=Pll2R");
         }
 
         if (UsbSource == UsbClockSource.Pll3Q)
@@ -288,6 +304,16 @@ public sealed class H723ClockPlan : Stm32H7ClockPlan
         {
             "USB1_OTG_HS" => UsbKerHz,
             _ => throw new InvalidDataException($"OSCFG_CLOCK: unsupported H723 USB kernel clock for {instance.Name}")
+        };
+    }
+
+    public override uint FmcKernelHz(FMCPeripheral instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        return instance.Name switch
+        {
+            "FMC" => FmcKerHz,
+            _ => throw new InvalidDataException($"OSCFG_CLOCK: unsupported H723 FMC kernel clock for {instance.Name}")
         };
     }
 }

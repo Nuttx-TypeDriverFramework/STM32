@@ -83,6 +83,14 @@ if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_USB_DEVICE)
     "${_stm32h7_hal}/Src/stm32h7xx_hal_pcd_ex.c")
 endif()
 
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_FMC_SDRAM)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_fmc_sdram.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_sdram.c"
+    "${_stm32h7_hal}/Src/stm32h7xx_ll_fmc.c")
+endif()
+
 set(_stm32h7_sources ${_stm32h7_own_sources} ${_stm32h7_vendor_sources})
 
 target_sources(arch PRIVATE

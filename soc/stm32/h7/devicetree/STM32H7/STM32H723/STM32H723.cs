@@ -74,6 +74,11 @@ internal sealed class Stm32H723DeviceTree : Stm32H7DeviceTree
         {
             Device.DMA1 => new DmaPeripheral(chip, name, instanceMacro, source, 2, H723HalRoutes.DmaStreamIrqs[0]),
             Device.DMA2 => new DmaPeripheral(chip, name, instanceMacro, source, 3, H723HalRoutes.DmaStreamIrqs[1]),
+            Device.FMC => new FMCPeripheral(chip, name, instanceMacro, source,
+                H723HalRoutes.Fmc.RegisterBase, H723HalRoutes.Fmc.Irq,
+                H723HalRoutes.Fmc.BusGroupMacro, H723HalRoutes.Fmc.BusGroupVal,
+                H723HalRoutes.Fmc.BusPeriphMacro, H723HalRoutes.Fmc.BusPeriphVal,
+                H723HalRoutes.Fmc.PeriphClkMacro, H723HalRoutes.Fmc.PeriphClkVal),
             Device.LPUART1 => new UartPeripheral(chip, name, instanceMacro, source,
                 0, H723HalRoutes.Lpuart1Base, H723HalRoutes.Lpuart1Irq, null, null),
             _ => base.Create(chip, device, mapping)

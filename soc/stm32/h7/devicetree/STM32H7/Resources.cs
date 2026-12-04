@@ -112,8 +112,39 @@ public sealed class FMACPeripheral : Peripheral
 }
 public sealed class FMCPeripheral : Peripheral
 {
-    internal FMCPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
+    internal FMCPeripheral(
+        PartSelection part,
+        string name,
+        string instanceMacro,
+        string source,
+        uint registerBase = 0,
+        int irq = 0,
+        string busGroupMacro = "",
+        ulong busGroupVal = 0,
+        string busPeriphMacro = "",
+        ulong busPeriphVal = 0,
+        string periphClkMacro = "",
+        ulong periphClkVal = 0)
+        : base(part, name, instanceMacro, source)
+    {
+        RegisterBase = registerBase;
+        InterruptNumber = irq;
+        BusGroupMacro = busGroupMacro;
+        BusGroupVal = busGroupVal;
+        BusPeriphMacro = busPeriphMacro;
+        BusPeriphVal = busPeriphVal;
+        PeriphClkMacro = periphClkMacro;
+        PeriphClkVal = periphClkVal;
+    }
+
+    public uint RegisterBase { get; }
+    public int InterruptNumber { get; }
+    public string BusGroupMacro { get; }
+    public ulong BusGroupVal { get; }
+    public string BusPeriphMacro { get; }
+    public ulong BusPeriphVal { get; }
+    public string PeriphClkMacro { get; }
+    public ulong PeriphClkVal { get; }
 }
 public sealed class GFXMMUPeripheral : Peripheral
 {

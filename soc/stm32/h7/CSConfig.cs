@@ -8,6 +8,7 @@ internal sealed class Stm32H7DriversMenu : Menu
     public Config<bool> Stm32h7Spi { get; private set; } = null!;
     public Config<bool> Stm32h7Sdmmc { get; private set; } = null!;
     public Config<bool> Stm32h7UsbDevice { get; private set; } = null!;
+    public Config<bool> Stm32h7FmcSdram { get; private set; } = null!;
     public Config<bool> Stm32h7UartDebug { get; private set; } = null!;
     public Config<bool> Stm32h7SpiDebug { get; private set; } = null!;
     public Config<bool> Stm32h7SdmmcDebug { get; private set; } = null!;
@@ -26,6 +27,9 @@ internal sealed class Stm32H7DriversMenu : Menu
                 .Default(false);
 
             Stm32h7UsbDevice = this.Config<bool>("STM32H7_USB_DEVICE")
+                .Default(false);
+
+            Stm32h7FmcSdram = this.Config<bool>("STM32H7_FMC_SDRAM")
                 .Default(false);
 
             if (Stm32h7Uart.Value)

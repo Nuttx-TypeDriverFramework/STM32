@@ -244,6 +244,128 @@ static void stm32h7_configure_mpu(void)
     }
 }
 
+static uint8_t stm32h7_mpu_size_encoding(uint32_t size_bytes, bool *out_ok)
+{
+  switch (size_bytes)
+    {
+      case (UINT32_C(1) << 20): *out_ok = true; return MPU_REGION_SIZE_1MB;
+      case (UINT32_C(1) << 21): *out_ok = true; return MPU_REGION_SIZE_2MB;
+      case (UINT32_C(1) << 22): *out_ok = true; return MPU_REGION_SIZE_4MB;
+      case (UINT32_C(1) << 23): *out_ok = true; return MPU_REGION_SIZE_8MB;
+      case (UINT32_C(1) << 24): *out_ok = true; return MPU_REGION_SIZE_16MB;
+      case (UINT32_C(1) << 25): *out_ok = true; return MPU_REGION_SIZE_32MB;
+      case (UINT32_C(1) << 26): *out_ok = true; return MPU_REGION_SIZE_64MB;
+      case (UINT32_C(1) << 27): *out_ok = true; return MPU_REGION_SIZE_128MB;
+      case (UINT32_C(1) << 28): *out_ok = true; return MPU_REGION_SIZE_256MB;
+      default:
+        *out_ok = false;
+        return 0u;
+    }
+}
+
+os_result stm32h7_mpu_config_external_ram(uint8_t region_number,
+                                          uint32_t base_addr,
+                                          uint32_t size_bytes,
+                                          os_cache_policy cache_policy,
+                                          bool allow_execute,
+                                          bool read_only)
+{
+  MPU_Region_InitTypeDef reg = { 0 };
+  bool size_ok = false;
+  uint8_t mpu_size;
+  uint64_t end_addr;
+  irqstate_t flags;
+
+  if (region_number != MPU_REGION_NUMBER10 &&
+      region_number != MPU_REGION_NUMBER11)
+    {
+      return (os_result){ OS_INVALID_ARGUMENT, OS_DOMAIN_MEMORY, 0u, 1u };
+    }
+
+  mpu_size = stm32h7_mpu_size_encoding(size_bytes, &size_ok);
+  if (!size_ok)
+    {
+      return (os_result){ OS_INVALID_ARGUMENT, OS_DOMAIN_MEMORY, 0u, 2u };
+    }
+
+  if ((base_addr & (size_bytes - 1u)) != 0u)
+    {
+      return (os_result){ OS_ALIGNMENT_ERROR, OS_DOMAIN_MEMORY, 0u, 3u };
+    }
+
+  end_addr = (uint64_t)base_addr + (uint64_t)size_bytes;
+  if (base_addr < UINT32_C(0xC0000000) || end_addr > UINT64_C(0xE0000000))
+    {
+      return (os_result){ OS_INVALID_ARGUMENT, OS_DOMAIN_MEMORY, 0u, 4u };
+    }
+
+  reg.Enable           = MPU_REGION_ENABLE;
+  reg.Number           = region_number;
+  reg.BaseAddress      = base_addr;
+  reg.Size             = mpu_size;
+  reg.SubRegionDisable = 0x00u;
+  reg.AccessPermission = read_only ? MPU_REGION_PRIV_RO_URO :
+                                     MPU_REGION_FULL_ACCESS;
+  reg.DisableExec      = allow_execute ? MPU_INSTRUCTION_ACCESS_ENABLE :
+                                         MPU_INSTRUCTION_ACCESS_DISABLE;
+  reg.IsShareable      = MPU_ACCESS_NOT_SHAREABLE;
+
+  switch (cache_policy)
+    {
+      case OS_CACHE_POLICY_WRITE_BACK:
+        reg.TypeExtField = MPU_TEX_LEVEL1;
+        reg.IsCacheable  = MPU_ACCESS_CACHEABLE;
+        reg.IsBufferable = MPU_ACCESS_BUFFERABLE;
+        break;
+      case OS_CACHE_POLICY_WRITE_THROUGH:
+        reg.TypeExtField = MPU_TEX_LEVEL0;
+        reg.IsCacheable  = MPU_ACCESS_CACHEABLE;
+        reg.IsBufferable = MPU_ACCESS_NOT_BUFFERABLE;
+        break;
+      case OS_CACHE_POLICY_NONE:
+        reg.TypeExtField = MPU_TEX_LEVEL1;
+        reg.IsCacheable  = MPU_ACCESS_NOT_CACHEABLE;
+        reg.IsBufferable = MPU_ACCESS_NOT_BUFFERABLE;
+        break;
+      default:
+        return (os_result){ OS_INVALID_ARGUMENT, OS_DOMAIN_MEMORY, 0u, 5u };
+    }
+
+  flags = up_irq_save();
+  __DMB();
+  HAL_MPU_Disable();
+  HAL_MPU_ConfigRegion(&reg);
+  HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+  __DSB();
+  __ISB();
+  up_irq_restore(flags);
+  return OS_RESULT_OK;
+}
+
+void stm32h7_mpu_disable_region(uint8_t region_number)
+{
+  MPU_Region_InitTypeDef reg = { 0 };
+  irqstate_t flags;
+
+  if (region_number != MPU_REGION_NUMBER10 &&
+      region_number != MPU_REGION_NUMBER11)
+    {
+      return;
+    }
+
+  reg.Enable = MPU_REGION_DISABLE;
+  reg.Number = region_number;
+
+  flags = up_irq_save();
+  __DMB();
+  HAL_MPU_Disable();
+  HAL_MPU_ConfigRegion(&reg);
+  HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+  __DSB();
+  __ISB();
+  up_irq_restore(flags);
+}
+
 static noinstrument_function void clear_range(uint8_t *start, uint8_t *end)
 {
   volatile uint32_t *dst;
@@ -403,11 +525,15 @@ static __attribute__((used, no_instrument_function)) void stm32h7_boot_c(void)
     {
       LL_AHB3_GRP1_EnableClock(LL_AHB3_GRP1_PERIPH_FMC);
       FMC_Bank1_R->BTCR[0] = 0x000030D2u;
+      (void)FMC_Bank1_R->BTCR[0];
+      __DSB();
       LL_AHB3_GRP1_DisableClock(LL_AHB3_GRP1_PERIPH_FMC);
     }
   else
     {
       FMC_Bank1_R->BTCR[0] = 0x000030D2u;
+      (void)FMC_Bank1_R->BTCR[0];
+      __DSB();
     }
 
 #ifdef CONFIG_ARMV7M_ICACHE
@@ -793,6 +919,23 @@ uint32_t stm32h7_periph_clock_hz(uint64_t hal_periph_clk)
             return hal_pll3_q_hz();
           case RCC_USBCLKSOURCE_PLL:
             return hal_pll1_q_hz();
+          default:
+            return 0u;
+        }
+    }
+
+  if (hal_periph_clk == RCC_PERIPHCLK_FMC)
+    {
+      switch (__HAL_RCC_GET_FMC_SOURCE())
+        {
+          case RCC_FMCCLKSOURCE_D1HCLK:
+            return HAL_RCC_GetHCLKFreq();
+          case RCC_FMCCLKSOURCE_PLL:
+            return hal_pll1_q_hz();
+          case RCC_FMCCLKSOURCE_PLL2:
+            return hal_pll2_r_hz();
+          case RCC_FMCCLKSOURCE_CLKP:
+            return hal_clkp_hz();
           default:
             return 0u;
         }

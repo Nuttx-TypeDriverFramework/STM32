@@ -37,6 +37,8 @@ public sealed partial class PartSelection : IChip, INuttXChipSymbols
     private const ulong D2SramMastersMask = Dma1Mask | Dma2Mask | MdmaMask | Sdmmc2IdmaMask | EthDmaMask | Usb1OtgHsDmaMask;
     private const ulong D3SramMastersMask = BdmaMask | MdmaMask;
 
+    public static ulong FmcMastersMask => AxiSramMastersMask;
+
     private IReadOnlyDictionary<string, string>? identity;
     private IReadOnlyList<MemoryWindow>? memoryWindows;
 

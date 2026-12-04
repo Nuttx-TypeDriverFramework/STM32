@@ -277,7 +277,8 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
     }
 
   use_pll1 = (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK);
-  use_pll2 = (cfg->sdmmc_source == STM32H7_SDMMC_CLK_PLL2R);
+  use_pll2 = (cfg->sdmmc_source == STM32H7_SDMMC_CLK_PLL2R) ||
+             (cfg->fmc_source == STM32H7_FMC_CLK_PLL2R);
   use_pll3 = (cfg->usb_source == STM32H7_USB_CLK_PLL3Q);
   use_hsi48 = (cfg->usb_source == STM32H7_USB_CLK_HSI48);
 
@@ -420,7 +421,39 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
       g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_SDMMC;
       g_periph_init.SdmmcClockSelection = RCC_SDMMCCLKSOURCE_PLL;
     }
-  else if (use_pll2)
+  else if (cfg->sdmmc_source == STM32H7_SDMMC_CLK_PLL2R)
+    {
+      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_SDMMC;
+      g_periph_init.SdmmcClockSelection = RCC_SDMMCCLKSOURCE_PLL2;
+    }
+
+  g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_FMC;
+  switch (cfg->fmc_source)
+    {
+      case STM32H7_FMC_CLK_D1HCLK:
+        g_periph_init.FmcClockSelection = RCC_FMCCLKSOURCE_D1HCLK;
+        break;
+      case STM32H7_FMC_CLK_PLL1Q:
+        if (!use_pll1)
+          {
+            clock_failed(CLOCK_STAGE_PERIPH_MUX);
+          }
+
+        g_periph_init.FmcClockSelection = RCC_FMCCLKSOURCE_PLL;
+        break;
+      case STM32H7_FMC_CLK_PLL2R:
+        g_periph_init.FmcClockSelection = RCC_FMCCLKSOURCE_PLL2;
+        break;
+      case STM32H7_FMC_CLK_CLKP:
+        g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_CKPER;
+        g_periph_init.CkperClockSelection = RCC_CLKPSOURCE_HSI;
+        g_periph_init.FmcClockSelection = RCC_FMCCLKSOURCE_CLKP;
+        break;
+      default:
+        clock_failed(CLOCK_STAGE_PERIPH_MUX);
+    }
+
+  if (use_pll2)
     {
       uint32_t pll2_in_hz =
           (cfg->pll_source == RCC_PLLSOURCE_HSE ?
@@ -441,8 +474,6 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
       /* [D-5]: Explicitly populate PLL2P=2, PLL2Q=2, PLL2FRACN=0 so
        * __HAL_RCC_PLL2_CONFIG never underflows (0U - 1U) into RCC->PLL2DIVR.
        */
-      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_SDMMC;
-      g_periph_init.SdmmcClockSelection = RCC_SDMMCCLKSOURCE_PLL2;
       g_periph_init.PLL2.PLL2M = cfg->pll2_m;
       g_periph_init.PLL2.PLL2N = cfg->pll2_n;
       g_periph_init.PLL2.PLL2P = 2u;

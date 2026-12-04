@@ -55,6 +55,9 @@ internal static class H723HalRoutes
                 "USB_OTG_HS"),
         };
 
+    internal static readonly (uint RegisterBase, int Irq, string BusGroupMacro, ulong BusGroupVal, string BusPeriphMacro, ulong BusPeriphVal, string PeriphClkMacro, ulong PeriphClkVal) Fmc =
+        (0x52004000u, 48, "STM32H7_LL_BUS_AHB3_GRP1", 3UL, "LL_AHB3_GRP1_PERIPH_FMC", 0x00001000UL, "RCC_PERIPHCLK_FMC", 0x01000000UL);
+
     internal static readonly int[][] DmaStreamIrqs =
     [
         [11, 12, 13, 14, 15, 16, 17, 47],

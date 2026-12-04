@@ -1,6 +1,7 @@
 #ifndef __MODULES_ST_STM32H7_INCLUDE_STM32H7_VARIANT_H
 #define __MODULES_ST_STM32H7_INCLUDE_STM32H7_VARIANT_H
 
+#include <nuttx/typed/dma.h>
 #include <nuttx/typed/platform.h>
 #include <nuttx/typed/types.h>
 #include <stdbool.h>
@@ -77,6 +78,14 @@ typedef enum stm32h7_usb_clock_source
   STM32H7_USB_CLK_PLL1Q = 3u
 } stm32h7_usb_clock_source;
 
+typedef enum stm32h7_fmc_clock_source
+{
+  STM32H7_FMC_CLK_D1HCLK = 0u,
+  STM32H7_FMC_CLK_PLL1Q  = 1u,
+  STM32H7_FMC_CLK_PLL2R  = 2u,
+  STM32H7_FMC_CLK_CLKP   = 3u
+} stm32h7_fmc_clock_source;
+
 typedef struct stm32h7_clock_config_t
 {
   uint32_t hse_hz;
@@ -104,6 +113,7 @@ typedef struct stm32h7_clock_config_t
   uint32_t sysclk_source;
   uint32_t sdmmc_source;
   uint32_t usb_source;
+  uint32_t fmc_source;
   uint32_t vos_scale;
   uint32_t mux_flags;
   bool     usb_crs_sync;
@@ -128,6 +138,14 @@ os_result stm32h7_variant_silicon_identify(uint32_t *out_dev_id,
 
 os_result stm32h7_memory_initialize(const os_platform_boot_desc *boot_desc);
 os_result stm32h7_memory_refresh_live_policy(void);
+
+os_result stm32h7_mpu_config_external_ram(uint8_t region_number,
+                                          uint32_t base_addr,
+                                          uint32_t size_bytes,
+                                          os_cache_policy cache_policy,
+                                          bool allow_execute,
+                                          bool read_only);
+void stm32h7_mpu_disable_region(uint8_t region_number);
 
 #ifdef __cplusplus
 }

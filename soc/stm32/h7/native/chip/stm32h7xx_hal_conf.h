@@ -20,6 +20,9 @@
  */
 #  define HAL_PCD_MODULE_ENABLED
 #endif
+#ifdef CONFIG_STM32H7_FMC_SDRAM
+#  define HAL_SDRAM_MODULE_ENABLED
+#endif
 #define HAL_RCC_MODULE_ENABLED
 #define HAL_GPIO_MODULE_ENABLED
 #define HAL_CORTEX_MODULE_ENABLED
@@ -56,6 +59,9 @@ extern uint32_t g_stm32h7_hse_hz;
 #define USE_HAL_UART_REGISTER_CALLBACKS 0U
 #define USE_HAL_SPI_REGISTER_CALLBACKS  0U
 #define USE_HAL_PCD_REGISTER_CALLBACKS  0U
+#ifdef CONFIG_STM32H7_FMC_SDRAM
+#  define USE_HAL_SDRAM_REGISTER_CALLBACKS 0U
+#endif
 
 #include <stm32h7xx_hal_flash.h>
 #include <stm32h7xx_hal_pwr.h>
@@ -68,6 +74,10 @@ extern uint32_t g_stm32h7_hse_hz;
 #include <stm32h7xx_ll_sdmmc.h>
 #ifdef CONFIG_STM32H7_USB_DEVICE
 #  include <stm32h7xx_hal_pcd.h>
+#endif
+#ifdef CONFIG_STM32H7_FMC_SDRAM
+#  include <stm32h7xx_hal_mdma.h>
+#  include <stm32h7xx_hal_sdram.h>
 #endif
 
 #define assert_param(expr) ((void)0U)

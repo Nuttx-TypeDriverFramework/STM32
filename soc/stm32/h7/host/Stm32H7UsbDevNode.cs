@@ -401,10 +401,10 @@ public sealed class Stm32H7UsbDevNode : UsbDevNodeBase
                 ctx.Error(Source, "OSCFG_TOPOLOGY",
                     $"USB peripheral '{Instance.Name}' does not support Embedded FS PHY.");
             }
-            if (Transport != TransportMode.Irq)
+            if (Transport == TransportMode.Dma && Instance.DmaMasterId == 0u)
             {
-                ctx.Error(Source, "OSCFG_CONFIG_MISSING",
-                    $"USB device '{Name}' with Embedded FS PHY must use TransportMode.Irq (Slave/FIFO).");
+                ctx.Error(Source, "OSCFG_DMA_DOMAIN",
+                    $"USB peripheral '{Instance.Name}' has no internal DMA master; Embedded FS PHY must use TransportMode.Irq.");
             }
         }
         else if (Phy == UsbPhyKind.ExternalUlpiHs)
@@ -413,6 +413,11 @@ public sealed class Stm32H7UsbDevNode : UsbDevNodeBase
             {
                 ctx.Error(Source, "OSCFG_TOPOLOGY",
                     $"USB peripheral '{Instance.Name}' does not support External ULPI HS PHY.");
+            }
+            if (Transport != TransportMode.Dma)
+            {
+                ctx.Error(Source, "OSCFG_CONFIG_MISSING",
+                    $"USB device '{Name}' with External ULPI HS PHY must use TransportMode.Dma.");
             }
         }
 

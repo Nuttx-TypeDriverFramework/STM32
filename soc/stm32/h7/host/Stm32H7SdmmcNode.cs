@@ -7,7 +7,7 @@ namespace ST.STM32.STM32H7.Host;
 public enum SdmmcPinPull { None = 0, Up = 1, Down = 2 }
 public enum SdmmcPinSpeed { Low = 0, Medium = 1, High = 2, VeryHigh = 3 }
 
-public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
+public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase, IStm32H7ClockConsumer
 {
     public const uint MaxSdmmcKernelHz = 200_000_000u;
     public const uint IdentCeilingHz = 400_000u;
@@ -25,19 +25,15 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
         [
             new CField("instance", new CIdent("SDMMC2_BASE", HalHeader, 0x48022400UL, CIntKind.UIntPtr)),
             new CField("instance_number", new CInt(2, CIntKind.U32)),
-            new CField("register_base", new CInt(0x48022400UL, CIntKind.Hex32)),
-            new CField("hal_periph_clk", new CIdent("RCC_PERIPHCLK_SDMMC", HalHeader, 0x00010000UL, CIntKind.U64)),
             new CField("idma_master_id", new CInt(PartSelection.Sdmmc2IdmaMasterId, CIntKind.U8)),
             new CField("bus_width", MapBusWidth(SdmmcBusWidth.Width4Bit)),
             new CField("media_policy", MapMediaPolicy(SdmmcMediaPolicy.SdOnly)),
             new CField("irq_priority", new CInt(8, CIntKind.U8)),
-            new CField("irqn", new CInt(124, CIntKind.I32)),
             new CField("removable", new CBool(true)),
             new CField("cd_active_low", new CBool(true)),
             new CField("wp_active_low", new CBool(false)),
-            new CField("cmd_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("cd_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("wp_pin", Stm32H7Providers.PinEntrySchema)
+            new CField("cd_pin", new CInt(Stm32H7PinSpec.None, CIntKind.Hex32)),
+            new CField("wp_pin", new CInt(Stm32H7PinSpec.None, CIntKind.Hex32))
         ]);
 
     public static DriverRef DriverRef { get; } = new(
@@ -50,7 +46,8 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
         SupportsPoll: true,
         SupportsIrq: true,
         SupportsDma: true,
-        SupportedMasterMask: (1UL << (int)PartSelection.Sdmmc1IdmaMasterId) | (1UL << (int)PartSelection.Sdmmc2IdmaMasterId));
+        SupportedMasterMask: (1UL << (int)PartSelection.Sdmmc1IdmaMasterId) | (1UL << (int)PartSelection.Sdmmc2IdmaMasterId),
+        PrivStateType: new CType("stm32h7_sdmmc_priv_storage", SdmmcHeader));
 
     public PartSelection Part { get; }
     public Stm32H7ClockPlanAdapter Clock { get; }
@@ -174,11 +171,11 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
                     new ResourceKey("clock-gate", $"{Instance.BusGroupVal}:0x{Instance.BusPeriphVal:X}")
                 ]);
 
-            var entries = new List<CValue>(12)
+            var pins = new List<CValue>(12)
             {
-                BuildCkPinEntry(),
-                BuildBusPinEntry(Cmd, Instance.Name + "_CMD"),
-                BuildBusPinEntry(D0, Instance.Name + "_D0")
+                BuildCkPinSpec(),
+                BuildBusPinSpec(Cmd, Instance.Name + "_CMD"),
+                BuildBusPinSpec(D0, Instance.Name + "_D0")
             };
             var pinKeys = new List<ResourceKey>(12)
             {
@@ -191,7 +188,7 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
             {
                 if (pin is null)
                     return;
-                entries.Add(BuildBusPinEntry(pin, Instance.Name + suffix));
+                pins.Add(BuildBusPinSpec(pin, Instance.Name + suffix));
                 pinKeys.Add(new ResourceKey("pin", pin.GpioName));
             }
 
@@ -212,7 +209,7 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
 
             if (Cd is { } cdPin)
             {
-                entries.Add(BuildDetectPinEntry(cdPin, CdActiveLow));
+                pins.Add(BuildDetectPinSpec(cdPin, CdActiveLow));
                 pinKeys.Add(new ResourceKey("pin", cdPin.GpioName));
                 if (Removable)
                 {
@@ -222,16 +219,11 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
 
             if (Wp is { } wpPin)
             {
-                entries.Add(BuildDetectPinEntry(wpPin, WpActiveLow));
+                pins.Add(BuildDetectPinSpec(wpPin, WpActiveLow));
                 pinKeys.Add(new ResourceKey("pin", wpPin.GpioName));
             }
 
-            var pinCfg = new CStruct(
-                Stm32H7Providers.Gpio.ConfigType,
-                [
-                    new CField("entries", new CArray(Stm32H7Providers.PinEntryType, entries)),
-                    new CField("entry_count", new CInt((ulong)entries.Count, CIntKind.U32))
-                ]);
+            var pinCfg = Stm32H7Providers.BuildGpioConfig(pins);
             yield return new ResourceUse(Stm32H7Providers.Gpio, pinCfg, pinKeys);
 
             if (Transport != TransportMode.Poll)
@@ -255,20 +247,49 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
         [
             new CField("instance", new CIdent(Instance.InstanceMacro + "_BASE", HalHeader, Instance.RegisterBase, CIntKind.UIntPtr)),
             new CField("instance_number", new CInt(Instance.InstanceNumber, CIntKind.U32)),
-            new CField("register_base", new CInt(Instance.RegisterBase, CIntKind.Hex32)),
-            new CField("hal_periph_clk", new CIdent(Instance.PeriphClkMacro, HalHeader, Instance.PeriphClkVal, CIntKind.U64)),
             new CField("idma_master_id", new CInt(Instance.IdmaMasterId, CIntKind.U8)),
             new CField("bus_width", MapBusWidth(BusWidth)),
             new CField("media_policy", MapMediaPolicy(Media)),
             new CField("irq_priority", new CInt(IrqPriority, CIntKind.U8)),
-            new CField("irqn", new CIdent(Instance.Name + "_IRQn", HalHeader, unchecked((ulong)(long)Instance.InterruptNumber), CIntKind.I32)),
             new CField("removable", new CBool(Removable)),
             new CField("cd_active_low", new CBool(CdActiveLow)),
             new CField("wp_active_low", new CBool(WpActiveLow)),
-            new CField("cmd_pin", BuildBusPinEntry(Cmd, Instance.Name + "_CMD")),
-            new CField("cd_pin", Cd is { } cdPin ? BuildDetectPinEntry(cdPin, CdActiveLow) : CNull.Value),
-            new CField("wp_pin", Wp is { } wpPin ? BuildDetectPinEntry(wpPin, WpActiveLow) : CNull.Value)
+            new CField("cd_pin", Cd is { } cdPin ? BuildDetectPinSpec(cdPin, CdActiveLow) : new CInt(Stm32H7PinSpec.None, CIntKind.Hex32)),
+            new CField("wp_pin", Wp is { } wpPin ? BuildDetectPinSpec(wpPin, WpActiveLow) : new CInt(Stm32H7PinSpec.None, CIntKind.Hex32))
         ]);
+
+    public void ValidateAgainstClockPlan(Stm32H7ClockPlan plan, ValidationContext ctx)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(ctx);
+
+        uint fwSdmmcHz = plan.SdmmcKernelHz(Instance);
+        if (fwSdmmcHz == 0u)
+        {
+            ctx.Error(Source, "OSCFG_CLOCK_CONFLICT",
+                $"SDMMC '{Name}' ({Instance.Name}) requires an enabled firmware SDMMC kernel clock (SdmmcSource = Pll1Q or Pll2R), got 0 Hz.");
+            return;
+        }
+        uint devSdmmcHz = Clock.HasZeroDivider() ? fwSdmmcHz : Clock.Plan.SdmmcKernelHz(Instance);
+        if (devSdmmcHz != fwSdmmcHz)
+        {
+            ctx.Error(Source, "OSCFG_CLOCK_CONFLICT",
+                $"SDMMC '{Name}' ({Instance.Name}) expects kernel clock {devSdmmcHz} Hz, which conflicts with firmware SDMMC clock {fwSdmmcHz} Hz compiled from the main board.");
+        }
+    }
+
+    internal static void ValidateAlsoSupportClock(
+        Stm32H7FirmwareClockContext fwClock,
+        SourceRef source,
+        ValidationContext ctx)
+    {
+        uint fwSdmmcHz = fwClock.Plan.SdmmcKerHz;
+        if (fwSdmmcHz == 0u)
+        {
+            ctx.Error(source, "OSCFG_CLOCK_CONFLICT",
+                "Firmware.AlsoSupport includes STM32H7_SDMMC, which requires an enabled firmware SDMMC kernel clock (SdmmcSource = Pll1Q or Pll2R), got 0 Hz.");
+        }
+    }
 
     public override void Validate(ValidationContext ctx)
     {
@@ -462,10 +483,10 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
         }
     }
 
-    private CStruct BuildCkPinEntry()
+    private CInt BuildCkPinSpec()
     {
         uint af = TryLookupAf(Ck, Instance.Name + "_CK");
-        return Stm32H7Providers.BuildPinEntry(
+        return Stm32H7Providers.BuildPinSpec(
             Ck,
             alternate: af,
             mode: Stm32H7GpioPinMode.AlternatePushPull,
@@ -473,10 +494,10 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
             speedKind: (int)PinSpeed);
     }
 
-    private CStruct BuildBusPinEntry(ChipPin pin, string signal)
+    private CInt BuildBusPinSpec(ChipPin pin, string signal)
     {
         uint af = TryLookupAf(pin, signal);
-        return Stm32H7Providers.BuildPinEntry(
+        return Stm32H7Providers.BuildPinSpec(
             pin,
             alternate: af,
             mode: Stm32H7GpioPinMode.AlternatePushPull,
@@ -484,8 +505,8 @@ public sealed class Stm32H7SdmmcNode : SdmmcSlotNodeBase
             speedKind: (int)PinSpeed);
     }
 
-    private static CStruct BuildDetectPinEntry(ChipPin pin, bool activeLow) =>
-        Stm32H7Providers.BuildPinEntry(
+    private static CInt BuildDetectPinSpec(ChipPin pin, bool activeLow) =>
+        Stm32H7Providers.BuildPinSpec(
             pin,
             alternate: 0u,
             mode: Stm32H7GpioPinMode.Input,

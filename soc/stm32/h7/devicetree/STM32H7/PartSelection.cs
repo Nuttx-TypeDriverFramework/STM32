@@ -11,6 +11,11 @@ public enum UartClockSource { Pclk2, Hsi, Pclk1 }
 public enum SdmmcClockSource { None = 0, Pll1Q = 1, Pll2R = 2 }
 public enum UsbClockSource { None = 0, Pll3Q = 1, Hsi48 = 2, Pll1Q = 3 }
 public enum FmcClockSource { D1Hclk = 0, Pll1Q = 1, Pll2R = 2, Clkp = 3 }
+public enum OspiClockSource { D1Hclk = 0, Pll1Q = 1, Pll2R = 2, Clkp = 3 }
+public enum I2c1235ClockSource { D2Pclk1 = 0, Pll3R = 1, Hsi = 2, Csi = 3 }
+public enum I2c4ClockSource { D3Pclk1 = 0, Pll3R = 1, Hsi = 2, Csi = 3 }
+public enum AdcClockSource { None = 0, Pll2P = 1, Pll3R = 2, Clkp = 3 }
+public enum FdcanClockSource { None = 0, Hse = 1, Pll1Q = 2, Pll2Q = 3 }
 
 public abstract class Stm32H7ClockPlan
 {
@@ -26,6 +31,20 @@ public abstract class Stm32H7ClockPlan
     public virtual bool UsbCrsSync => false;
     public virtual FmcClockSource FmcSource { get; init; } = FmcClockSource.D1Hclk;
     public virtual uint FmcKerHz => HclkHz;
+    public virtual OspiClockSource OspiSource { get; init; } = OspiClockSource.D1Hclk;
+    public virtual uint OspiKerHz => HclkHz;
+    public virtual I2c1235ClockSource I2c1235Source { get; init; } = I2c1235ClockSource.D2Pclk1;
+    public virtual I2c4ClockSource I2c4Source { get; init; } = I2c4ClockSource.D3Pclk1;
+    public virtual uint I2c1235KerHz => 0u;
+    public virtual uint I2c4KerHz => 0u;
+    public virtual AdcClockSource AdcSource { get; init; } = AdcClockSource.None;
+    public virtual uint AdcKerHz => 0u;
+    public virtual FdcanClockSource FdcanSource { get; init; } = FdcanClockSource.None;
+    public virtual uint FdcanKerHz => 0u;
+    public virtual uint Pll2PHz => 0u;
+    public virtual uint Pll2QHz => 0u;
+    public virtual uint TimApb1KernelHz => 0u;
+    public virtual uint TimApb2KernelHz => 0u;
 
     public abstract void Validate();
     public abstract uint UartKernelHz(UartPeripheral instance, UartClockSource source);
@@ -37,6 +56,16 @@ public abstract class Stm32H7ClockPlan
         throw new InvalidDataException($"OSCFG_CLOCK: unsupported USB kernel clock for {instance.Name}");
     public virtual uint FmcKernelHz(FMCPeripheral instance) =>
         throw new InvalidDataException($"OSCFG_CLOCK: unsupported FMC kernel clock for {instance.Name}");
+    public virtual uint OspiKernelHz(OCTOSPIPeripheral instance) =>
+        throw new InvalidDataException($"OSCFG_CLOCK: unsupported OCTOSPI kernel clock for {instance.Name}");
+    public virtual uint I2cKernelHz(I2CPeripheral instance) =>
+        throw new InvalidDataException($"OSCFG_CLOCK: unsupported I2C kernel clock for {instance.Name}");
+    public virtual uint TimKernelHz(TIMPeripheral instance) =>
+        throw new InvalidDataException($"OSCFG_CLOCK: unsupported TIM kernel clock for {instance.Name}");
+    public virtual uint AdcKernelHz(ADCPeripheral instance) =>
+        throw new InvalidDataException($"OSCFG_CLOCK: unsupported ADC kernel clock for {instance.Name}");
+    public virtual uint FdcanKernelHz(FDCANPeripheral instance) =>
+        throw new InvalidDataException($"OSCFG_CLOCK: unsupported FDCAN kernel clock for {instance.Name}");
     public abstract IReadOnlyDictionary<string, string> HalFields(
         IEnumerable<(UartPeripheral Instance, UartClockSource Source)> selection);
 }

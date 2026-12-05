@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stm32h7_cmsis.h>
 #include <stm32h7xx_ll_pwr.h>
+#include <stm32h7xx_ll_rcc.h>
 
 #ifndef STM32H723xx
 #  error "stm32h723_clock.c requires STM32H723xx"
@@ -221,6 +222,7 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
   bool use_pll2;
   bool use_pll3;
   bool use_hsi48;
+  bool use_csi;
 
   /* Park SYSCLK on HSI before reconfiguring inherited PLLs */
   if (__HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI)
@@ -278,15 +280,26 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
 
   use_pll1 = (cfg->sysclk_source == RCC_SYSCLKSOURCE_PLLCLK);
   use_pll2 = (cfg->sdmmc_source == STM32H7_SDMMC_CLK_PLL2R) ||
-             (cfg->fmc_source == STM32H7_FMC_CLK_PLL2R);
-  use_pll3 = (cfg->usb_source == STM32H7_USB_CLK_PLL3Q);
+             (cfg->fmc_source == STM32H7_FMC_CLK_PLL2R) ||
+             (cfg->ospi_source == STM32H7_OSPI_CLK_PLL2R) ||
+             (cfg->adc_source == STM32H7_ADC_CLK_PLL2P) ||
+             (cfg->fdcan_source == STM32H7_FDCAN_CLK_PLL2Q) ||
+             (cfg->pll2_p != 0u) || (cfg->pll2_q != 0u);
+  use_pll3 = (cfg->usb_source == STM32H7_USB_CLK_PLL3Q) ||
+             (cfg->i2c1235_source == STM32H7_I2C1235_CLK_PLL3R) ||
+             (cfg->i2c4_source == STM32H7_I2C4_CLK_PLL3R) ||
+             (cfg->adc_source == STM32H7_ADC_CLK_PLL3R);
   use_hsi48 = (cfg->usb_source == STM32H7_USB_CLK_HSI48);
+  use_csi = (cfg->i2c1235_source == STM32H7_I2C1235_CLK_CSI) ||
+            (cfg->i2c4_source == STM32H7_I2C4_CLK_CSI);
 
   memset(&g_osc_init, 0, sizeof(g_osc_init));
   g_osc_init.OscillatorType = RCC_OSCILLATORTYPE_HSI;
   g_osc_init.HSIState = RCC_HSI_DIV1;
   g_osc_init.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-  if ((use_pll1 || use_pll2 || use_pll3) && cfg->pll_source == RCC_PLLSOURCE_HSE)
+  if (((use_pll1 || use_pll2 || use_pll3) &&
+       cfg->pll_source == RCC_PLLSOURCE_HSE) ||
+      cfg->fdcan_source == STM32H7_FDCAN_CLK_HSE)
     {
       g_osc_init.OscillatorType |= RCC_OSCILLATORTYPE_HSE;
       g_osc_init.HSEState = RCC_HSE_ON;
@@ -296,6 +309,13 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
     {
       g_osc_init.OscillatorType |= RCC_OSCILLATORTYPE_HSI48;
       g_osc_init.HSI48State = RCC_HSI48_ON;
+    }
+
+  if (use_csi)
+    {
+      g_osc_init.OscillatorType |= RCC_OSCILLATORTYPE_CSI;
+      g_osc_init.CSIState = RCC_CSI_ON;
+      g_osc_init.CSICalibrationValue = RCC_CSICALIBRATION_DEFAULT;
     }
 
   if (use_pll1)
@@ -369,6 +389,9 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
     {
       clock_failed(CLOCK_STAGE_BUS_FLASH);
     }
+
+  /* Lock RCC_CFGR.TIMPRE = 0 (2x APB rule) to match H723ClockPlan.cs */
+  LL_RCC_SetTIMPrescaler(LL_RCC_TIM_PRESCALER_TWICE);
 
   __HAL_FLASH_SET_PROGRAM_DELAY(flash_delay);
 
@@ -453,6 +476,32 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
         clock_failed(CLOCK_STAGE_PERIPH_MUX);
     }
 
+  g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_OSPI;
+  switch (cfg->ospi_source)
+    {
+      case STM32H7_OSPI_CLK_D1HCLK:
+        g_periph_init.OspiClockSelection = RCC_OSPICLKSOURCE_D1HCLK;
+        break;
+      case STM32H7_OSPI_CLK_PLL1Q:
+        if (!use_pll1)
+          {
+            clock_failed(CLOCK_STAGE_PERIPH_MUX);
+          }
+
+        g_periph_init.OspiClockSelection = RCC_OSPICLKSOURCE_PLL;
+        break;
+      case STM32H7_OSPI_CLK_PLL2R:
+        g_periph_init.OspiClockSelection = RCC_OSPICLKSOURCE_PLL2;
+        break;
+      case STM32H7_OSPI_CLK_CLKP:
+        g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_CKPER;
+        g_periph_init.CkperClockSelection = RCC_CLKPSOURCE_HSI;
+        g_periph_init.OspiClockSelection = RCC_OSPICLKSOURCE_CLKP;
+        break;
+      default:
+        clock_failed(CLOCK_STAGE_PERIPH_MUX);
+    }
+
   if (use_pll2)
     {
       uint32_t pll2_in_hz =
@@ -460,8 +509,12 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
            g_stm32h7_hse_hz : 64000000u) /
           (cfg->pll2_m > 0u ? cfg->pll2_m : 1u);
       uint64_t pll2_vco_hz = (uint64_t)pll2_in_hz * (uint64_t)cfg->pll2_n;
+      uint32_t pll2_p = cfg->pll2_p != 0u ? cfg->pll2_p : 2u;
+      uint32_t pll2_q = cfg->pll2_q != 0u ? cfg->pll2_q : 2u;
+      uint32_t pll2_r = cfg->pll2_r != 0u ? cfg->pll2_r : 2u;
 
-      if (cfg->pll2_m == 0u || cfg->pll2_n < 4u || cfg->pll2_r == 0u)
+      if (cfg->pll2_m == 0u || cfg->pll2_n < 4u ||
+          pll2_p > 128u || pll2_q > 128u || pll2_r > 128u)
         {
           clock_failed(CLOCK_STAGE_PERIPH_MUX);
         }
@@ -471,14 +524,26 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
           __HAL_RCC_PLL_PLLSOURCE_CONFIG(cfg->pll_source);
         }
 
-      /* [D-5]: Explicitly populate PLL2P=2, PLL2Q=2, PLL2FRACN=0 so
-       * __HAL_RCC_PLL2_CONFIG never underflows (0U - 1U) into RCC->PLL2DIVR.
+      /* Propagate compiled PLL2P/PLL2Q/PLL2R dividers (default 2u so
+       * __HAL_RCC_PLL2_CONFIG never underflows (0U - 1U) into RCC->PLL2DIVR).
+       * Request DIVP/DIVQ via PeriphClockSelection so HAL_RCCEx_PeriphCLKConfig
+       * configures DIVP2EN/DIVQ2EN while PLL2ON == 0 per RM0468 write rules.
        */
+      if (cfg->pll2_p != 0u)
+        {
+          g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_PLL2_DIVP;
+        }
+
+      if (cfg->pll2_q != 0u)
+        {
+          g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_PLL2_DIVQ;
+        }
+
       g_periph_init.PLL2.PLL2M = cfg->pll2_m;
       g_periph_init.PLL2.PLL2N = cfg->pll2_n;
-      g_periph_init.PLL2.PLL2P = 2u;
-      g_periph_init.PLL2.PLL2Q = 2u;
-      g_periph_init.PLL2.PLL2R = cfg->pll2_r;
+      g_periph_init.PLL2.PLL2P = pll2_p;
+      g_periph_init.PLL2.PLL2Q = pll2_q;
+      g_periph_init.PLL2.PLL2R = pll2_r;
       g_periph_init.PLL2.PLL2RGE = pll2_in_hz >= 8000000u ? RCC_PLL2VCIRANGE_3 :
                                    pll2_in_hz >= 4000000u ? RCC_PLL2VCIRANGE_2 :
                                    pll2_in_hz >= 2000000u ? RCC_PLL2VCIRANGE_1 :
@@ -487,6 +552,101 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
           (pll2_in_hz < 2000000u && pll2_vco_hz <= 420000000ULL) ?
               RCC_PLL2VCOMEDIUM : RCC_PLL2VCOWIDE;
       g_periph_init.PLL2.PLL2FRACN = 0u;
+    }
+
+  g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_I2C1235 |
+                                        RCC_PERIPHCLK_I2C4;
+  switch (cfg->i2c1235_source)
+    {
+      case STM32H7_I2C1235_CLK_D2PCLK1:
+        g_periph_init.I2c1235ClockSelection = RCC_I2C1235CLKSOURCE_D2PCLK1;
+        break;
+      case STM32H7_I2C1235_CLK_PLL3R:
+        g_periph_init.I2c1235ClockSelection = RCC_I2C1235CLKSOURCE_PLL3;
+        break;
+      case STM32H7_I2C1235_CLK_HSI:
+        g_periph_init.I2c1235ClockSelection = RCC_I2C1235CLKSOURCE_HSI;
+        break;
+      case STM32H7_I2C1235_CLK_CSI:
+        g_periph_init.I2c1235ClockSelection = RCC_I2C1235CLKSOURCE_CSI;
+        break;
+      default:
+        clock_failed(CLOCK_STAGE_PERIPH_MUX);
+    }
+
+  switch (cfg->i2c4_source)
+    {
+      case STM32H7_I2C4_CLK_D3PCLK1:
+        g_periph_init.I2c4ClockSelection = RCC_I2C4CLKSOURCE_D3PCLK1;
+        break;
+      case STM32H7_I2C4_CLK_PLL3R:
+        g_periph_init.I2c4ClockSelection = RCC_I2C4CLKSOURCE_PLL3;
+        break;
+      case STM32H7_I2C4_CLK_HSI:
+        g_periph_init.I2c4ClockSelection = RCC_I2C4CLKSOURCE_HSI;
+        break;
+      case STM32H7_I2C4_CLK_CSI:
+        g_periph_init.I2c4ClockSelection = RCC_I2C4CLKSOURCE_CSI;
+        break;
+      default:
+        clock_failed(CLOCK_STAGE_PERIPH_MUX);
+    }
+
+  switch (cfg->adc_source)
+    {
+      case STM32H7_ADC_CLK_NONE:
+        break;
+      case STM32H7_ADC_CLK_PLL2P:
+        if (cfg->pll2_p == 0u)
+          {
+            clock_failed(CLOCK_STAGE_PERIPH_MUX);
+          }
+
+        g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_ADC;
+        g_periph_init.AdcClockSelection = RCC_ADCCLKSOURCE_PLL2;
+        break;
+      case STM32H7_ADC_CLK_PLL3R:
+        g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_ADC;
+        g_periph_init.AdcClockSelection = RCC_ADCCLKSOURCE_PLL3;
+        break;
+      case STM32H7_ADC_CLK_CLKP:
+        g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_ADC |
+                                              RCC_PERIPHCLK_CKPER;
+        g_periph_init.CkperClockSelection = RCC_CLKPSOURCE_HSI;
+        g_periph_init.AdcClockSelection = RCC_ADCCLKSOURCE_CLKP;
+        break;
+      default:
+        clock_failed(CLOCK_STAGE_PERIPH_MUX);
+    }
+
+  switch (cfg->fdcan_source)
+    {
+      case STM32H7_FDCAN_CLK_NONE:
+        break;
+      case STM32H7_FDCAN_CLK_HSE:
+        g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_FDCAN;
+        g_periph_init.FdcanClockSelection = RCC_FDCANCLKSOURCE_HSE;
+        break;
+      case STM32H7_FDCAN_CLK_PLL1Q:
+        if (!use_pll1)
+          {
+            clock_failed(CLOCK_STAGE_PERIPH_MUX);
+          }
+
+        g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_FDCAN;
+        g_periph_init.FdcanClockSelection = RCC_FDCANCLKSOURCE_PLL;
+        break;
+      case STM32H7_FDCAN_CLK_PLL2Q:
+        if (cfg->pll2_q == 0u)
+          {
+            clock_failed(CLOCK_STAGE_PERIPH_MUX);
+          }
+
+        g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_FDCAN;
+        g_periph_init.FdcanClockSelection = RCC_FDCANCLKSOURCE_PLL2;
+        break;
+      default:
+        clock_failed(CLOCK_STAGE_PERIPH_MUX);
     }
 
   if (use_hsi48)
@@ -504,19 +664,29 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
       g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_USB;
       g_periph_init.UsbClockSelection = RCC_USBCLKSOURCE_PLL;
     }
-  else if (use_pll3)
+  else if (cfg->usb_source == STM32H7_USB_CLK_PLL3Q)
+    {
+      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_USB;
+      g_periph_init.UsbClockSelection = RCC_USBCLKSOURCE_PLL3;
+    }
+
+  if (use_pll3)
     {
       uint32_t pll3_in_hz =
           (cfg->pll_source == RCC_PLLSOURCE_HSE ?
            g_stm32h7_hse_hz : 64000000u) /
           (cfg->pll3_m > 0u ? cfg->pll3_m : 1u);
       uint64_t pll3_vco_hz = (uint64_t)pll3_in_hz * (uint64_t)cfg->pll3_n;
+      uint32_t pll3_p = cfg->pll3_p != 0u ? cfg->pll3_p : 2u;
+      uint32_t pll3_q = cfg->pll3_q != 0u ? cfg->pll3_q : 2u;
+      uint32_t pll3_r = cfg->pll3_r != 0u ? cfg->pll3_r : 2u;
 
       /* [D-5]: Require PLL3P >= 2 and PLL3R >= 2 so __HAL_RCC_PLL3_CONFIG
        * never underflows (0U - 1U) into RCC->PLL3DIVR.
        */
       if (cfg->pll3_m == 0u || cfg->pll3_n < 4u ||
-          cfg->pll3_p < 2u || cfg->pll3_q == 0u || cfg->pll3_r < 2u)
+          pll3_p < 2u || pll3_q == 0u || pll3_r < 2u ||
+          pll3_p > 128u || pll3_q > 128u || pll3_r > 128u)
         {
           clock_failed(CLOCK_STAGE_PERIPH_MUX);
         }
@@ -526,13 +696,11 @@ uint32_t stm32h7_variant_clock_init(const stm32h7_clock_config_t *cfg)
           __HAL_RCC_PLL_PLLSOURCE_CONFIG(cfg->pll_source);
         }
 
-      g_periph_init.PeriphClockSelection |= RCC_PERIPHCLK_USB;
-      g_periph_init.UsbClockSelection = RCC_USBCLKSOURCE_PLL3;
       g_periph_init.PLL3.PLL3M = cfg->pll3_m;
       g_periph_init.PLL3.PLL3N = cfg->pll3_n;
-      g_periph_init.PLL3.PLL3P = cfg->pll3_p;
-      g_periph_init.PLL3.PLL3Q = cfg->pll3_q;
-      g_periph_init.PLL3.PLL3R = cfg->pll3_r;
+      g_periph_init.PLL3.PLL3P = pll3_p;
+      g_periph_init.PLL3.PLL3Q = pll3_q;
+      g_periph_init.PLL3.PLL3R = pll3_r;
       g_periph_init.PLL3.PLL3RGE = pll3_in_hz >= 8000000u ? RCC_PLL3VCIRANGE_3 :
                                    pll3_in_hz >= 4000000u ? RCC_PLL3VCIRANGE_2 :
                                    pll3_in_hz >= 2000000u ? RCC_PLL3VCIRANGE_1 :

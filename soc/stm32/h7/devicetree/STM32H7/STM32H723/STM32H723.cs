@@ -50,10 +50,16 @@ internal sealed class Stm32H723DeviceTree : Stm32H7DeviceTree
                 uart.Id, uart.RegisterBase, uart.Irq, uart.Rx, uart.Tx);
         if (H723HalRoutes.Spis.TryGetValue(name, out var spi))
             return new SPIPeripheral(chip, name, instanceMacro, source,
-                spi.Id, spi.RegisterBase, spi.Irq, spi.Rx, spi.Tx,
+                spi.Id, spi.RegisterBase, spi.Irq, spi.Rx, spi.Tx, spi.UsesBdma,
                 spi.BusGroupMacro, spi.BusGroupVal,
                 spi.BusPeriphMacro, spi.BusPeriphVal,
                 spi.PeriphClkMacro, spi.PeriphClkVal);
+        if (H723HalRoutes.I2cs.TryGetValue(name, out var i2c))
+            return new I2CPeripheral(chip, name, instanceMacro, source,
+                i2c.Id, i2c.RegisterBase, i2c.EvIrq, i2c.ErIrq, i2c.Rx, i2c.Tx, i2c.UsesBdma,
+                i2c.BusGroupMacro, i2c.BusGroupVal,
+                i2c.BusPeriphMacro, i2c.BusPeriphVal,
+                i2c.PeriphClkMacro, i2c.PeriphClkVal);
         if (H723HalRoutes.Sdmmcs.TryGetValue(name, out var sdmmc))
             return new SDMMCPeripheral(chip, name, instanceMacro, source,
                 sdmmc.Id, sdmmc.RegisterBase, sdmmc.Irq, sdmmc.IdmaMasterId,
@@ -70,15 +76,54 @@ internal sealed class Stm32H723DeviceTree : Stm32H7DeviceTree
                 usb.UlpiBusPeriphMacro, usb.UlpiBusPeriphVal,
                 usb.PeriphClkMacro, usb.PeriphClkVal,
                 usb.SignalPrefix);
+        if (H723HalRoutes.Tims.TryGetValue(name, out var tim))
+            return new TIMPeripheral(chip, name, instanceMacro, source,
+                tim.Id, tim.RegisterBase, tim.MaxChannels, tim.ApbBus,
+                tim.Is32Bit, tim.HasBdtr, tim.HasTrgo,
+                tim.BusGroupMacro, tim.BusGroupVal,
+                tim.BusPeriphMacro, tim.BusPeriphVal);
+        if (H723HalRoutes.Adcs.TryGetValue(name, out var adc))
+            return new ADCPeripheral(chip, name, instanceMacro, source,
+                adc.Id, adc.RegisterBase, adc.Irq, adc.IrqMacro,
+                adc.DmaReq, adc.DmaReqMacro, adc.UsesBdma,
+                adc.IsAdc3V90, adc.MaxResBits, adc.SupportsInternal,
+                adc.BusGroupMacro, adc.BusGroupVal,
+                adc.BusPeriphMacro, adc.BusPeriphVal,
+                adc.PeriphClkMacro, adc.PeriphClkVal);
+        if (H723HalRoutes.Fdcans.TryGetValue(name, out var fdcan))
+            return new FDCANPeripheral(chip, name, instanceMacro, source,
+                fdcan.Id, fdcan.RegisterBase,
+                fdcan.It0Irq, fdcan.It0IrqMacro,
+                fdcan.It1Irq, fdcan.It1IrqMacro,
+                fdcan.BusGroupMacro, fdcan.BusGroupVal,
+                fdcan.BusPeriphMacro, fdcan.BusPeriphVal,
+                fdcan.PeriphClkMacro, fdcan.PeriphClkVal);
+        if (H723HalRoutes.Octospis.TryGetValue(name, out var ospi))
+            return new OCTOSPIPeripheral(chip, name, instanceMacro, source,
+                ospi.Id, ospi.RegisterBase, ospi.RegisterBaseMacro,
+                ospi.XipBase, ospi.XipBaseMacro,
+                ospi.Irq, ospi.IrqMacro,
+                ospi.BusGroupMacro, ospi.BusGroupVal,
+                ospi.BusPeriphMacro, ospi.BusPeriphVal,
+                ospi.IoMgrBusPeriphMacro, ospi.IoMgrBusPeriphVal,
+                ospi.PeriphClkMacro, ospi.PeriphClkVal);
         return device switch
         {
-            Device.DMA1 => new DmaPeripheral(chip, name, instanceMacro, source, 2, H723HalRoutes.DmaStreamIrqs[0]),
-            Device.DMA2 => new DmaPeripheral(chip, name, instanceMacro, source, 3, H723HalRoutes.DmaStreamIrqs[1]),
+            Device.DMA1 => new DmaPeripheral(chip, name, instanceMacro, source, PartSelection.Dma1MasterId, H723HalRoutes.DmaStreamIrqs[0]),
+            Device.DMA2 => new DmaPeripheral(chip, name, instanceMacro, source, PartSelection.Dma2MasterId, H723HalRoutes.DmaStreamIrqs[1]),
+            Device.BDMA => new BDMAPeripheral(chip, name, instanceMacro, source, PartSelection.BdmaMasterId, H723HalRoutes.BdmaChannelIrqs),
             Device.FMC => new FMCPeripheral(chip, name, instanceMacro, source,
                 H723HalRoutes.Fmc.RegisterBase, H723HalRoutes.Fmc.Irq,
                 H723HalRoutes.Fmc.BusGroupMacro, H723HalRoutes.Fmc.BusGroupVal,
                 H723HalRoutes.Fmc.BusPeriphMacro, H723HalRoutes.Fmc.BusPeriphVal,
                 H723HalRoutes.Fmc.PeriphClkMacro, H723HalRoutes.Fmc.PeriphClkVal),
+            Device.ETH => new ETHPeripheral(chip, name, instanceMacro, source,
+                H723HalRoutes.Eth.RegisterBase, H723HalRoutes.Eth.Irq, H723HalRoutes.Eth.IrqMacro,
+                H723HalRoutes.Eth.DmaMasterId,
+                H723HalRoutes.Eth.BusGroupMacro, H723HalRoutes.Eth.BusGroupVal,
+                H723HalRoutes.Eth.MacBusPeriphMacro, H723HalRoutes.Eth.MacBusPeriphVal,
+                H723HalRoutes.Eth.TxBusPeriphMacro, H723HalRoutes.Eth.TxBusPeriphVal,
+                H723HalRoutes.Eth.RxBusPeriphMacro, H723HalRoutes.Eth.RxBusPeriphVal),
             Device.LPUART1 => new UartPeripheral(chip, name, instanceMacro, source,
                 0, H723HalRoutes.Lpuart1Base, H723HalRoutes.Lpuart1Irq, null, null),
             _ => base.Create(chip, device, mapping)

@@ -66,6 +66,14 @@ if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_SPI)
     "${_stm32h7_hal}/Src/stm32h7xx_hal_spi_ex.c")
 endif()
 
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_I2C)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_i2c.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_i2c.c"
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_i2c_ex.c")
+endif()
+
 if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_SDMMC)
   list(APPEND _stm32h7_own_sources
     "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_sdmmc.c")
@@ -74,13 +82,13 @@ if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_SDMMC)
 endif()
 
 if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_USB_DEVICE)
-  # ST LL Plan A: compile ONLY ll_usb.c and hal_pcd_ex.c (NEVER hal_pcd.c)
-  # so HAL_PCD_IRQHandler is physically absent at link time.
+  # ST LL Plan A: compile ONLY ll_usb.c (NEVER hal_pcd.c or hal_pcd_ex.c)
+  # so HAL_PCD_IRQHandler is physically absent at link time and no dummy
+  # PCD_HandleTypeDef stub is needed.
   list(APPEND _stm32h7_own_sources
     "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_usb_device.c")
   list(APPEND _stm32h7_vendor_sources
-    "${_stm32h7_hal}/Src/stm32h7xx_ll_usb.c"
-    "${_stm32h7_hal}/Src/stm32h7xx_hal_pcd_ex.c")
+    "${_stm32h7_hal}/Src/stm32h7xx_ll_usb.c")
 endif()
 
 if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_FMC_SDRAM)
@@ -89,6 +97,52 @@ if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_FMC_SDRAM)
   list(APPEND _stm32h7_vendor_sources
     "${_stm32h7_hal}/Src/stm32h7xx_hal_sdram.c"
     "${_stm32h7_hal}/Src/stm32h7xx_ll_fmc.c")
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_GPIO_DRIVER)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_gpio_driver.c")
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_TIM)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_tim.c")
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_PWM)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_pwm.c")
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND
+   (CONFIG_STM32H7_ADC OR CONFIG_STM32H7_ADC_CH OR CONFIG_STM32H7_ADC_STREAM))
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_adc.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_adc.c"
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_adc_ex.c")
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_FDCAN)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_fdcan.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_fdcan.c")
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_ETH)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_eth.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_eth.c")
+endif()
+
+if(CONFIG_TYPED_DRIVER_FRAMEWORK AND CONFIG_STM32H7_OSPI_FLASH)
+  list(APPEND _stm32h7_own_sources
+    "${CMAKE_CURRENT_LIST_DIR}/typed/stm32h7_ospi_flash.c")
+  list(APPEND _stm32h7_vendor_sources
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_ospi.c"
+    "${_stm32h7_hal}/Src/stm32h7xx_hal_mdma.c")
 endif()
 
 set(_stm32h7_sources ${_stm32h7_own_sources} ${_stm32h7_vendor_sources})

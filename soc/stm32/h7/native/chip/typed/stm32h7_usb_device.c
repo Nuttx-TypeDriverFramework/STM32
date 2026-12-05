@@ -1,4 +1,4 @@
-/* STM32H7 USB OTG HS Device Backend Driver (ST LL Plan A, Zero HAL_PCD_IRQHandler) */
+/* STM32H7 USB OTG Device Backend Driver (ST LL Plan A, Zero HAL_PCD_IRQHandler) */
 #include <nuttx/config.h>
 #include <nuttx/irq.h>
 #include <nuttx/spinlock.h>
@@ -17,10 +17,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <stm32h7_cmsis.h>
-#include <stm32h7xx_hal_pcd.h>
 #include <stm32h7xx_ll_usb.h>
 
-#define STM32H7_MAX_USB_PORTS        1u
 #define STM32H7_USB_MAX_EPS          9u
 #define STM32H7_USB_FIFO_WORDS_MAX   1024u
 #define STM32H7_USB_DMA_RESERVE      18u
@@ -56,22 +54,29 @@ typedef struct stm32h7_usb_device_port
   uintptr_t                                  setup_dma_addr;
   uint32_t                                   last_setup_dma_addr;
   uint32_t                                   ahberr_count;
+  IRQn_Type                                  attached_irqn;
   uint8_t                                    active_ll_speed;
+  bool                                       irq_attached;
   bool                                       started;
   bool                                       in_use;
 } stm32h7_usb_device_port;
 
-static stm32h7_usb_device_port g_usb_ports[STM32H7_MAX_USB_PORTS];
+_Static_assert(sizeof(stm32h7_usb_device_port) <=
+               sizeof(stm32h7_usb_device_priv_storage),
+               "stm32h7_usb_device_priv_storage too small");
+_Static_assert(_Alignof(stm32h7_usb_device_port) <=
+               _Alignof(stm32h7_usb_device_priv_storage),
+               "stm32h7_usb_device_priv_storage alignment insufficient");
 
-/* Static .bss stub solely for HAL_PCDEx_SetRxFiFo / HAL_PCDEx_SetTxFiFo
- * (stm32h7xx_hal_pcd_ex.c only reads hpcd->Instance). Never placed on stack.
- */
-static PCD_HandleTypeDef g_usb_fifo_stub;
-
-/* 32B-aligned AXI SRAM dummy buffers for DMA-mode ZLP transfers:
- * - TX ZLP writes a valid AXI SRAM address to DIEPDMA (never 0 / stale pointer).
- * - RX ZLP absorbs up to 512B (HS Bulk MPS) without ever overwriting
- *   setup_dma_buf or adjacent cache lines.
+/* 32B-aligned AXI SRAM dummy buffers for DMA-mode ZLP transfers.
+ * Multi-OTG concurrency safety:
+ * - g_usb_zlp_tx_dummy is a permanently all-zero 32B buffer (never written
+ *   after .bss zero-init); multiple OTG DMA masters may safely read it
+ *   concurrently as a valid AXI SRAM address for 0-byte TX ZLPs.
+ * - g_usb_zlp_rx_dummy is a 32B-aligned 512B (HS Bulk MPS) discard sink used
+ *   solely to absorb unexpected payload on 0-byte RX ZLPs without overwriting
+ *   setup_dma_buf or adjacent cache lines; CPU never reads or cleans/invalidates
+ *   its contents, so concurrent DMA writes across OTG instances are harmless.
  */
 _Alignas(32) static uint8_t g_usb_zlp_tx_dummy[32];
 _Alignas(32) static uint8_t g_usb_zlp_rx_dummy[512];
@@ -186,6 +191,30 @@ static os_result wait_usb33_voltage_ready(void)
  * os_usb_udc_backend_ops Implementation (ST LL Plan A)
  * ========================================================================= */
 
+static const struct stm32h7_irq_config *find_usb_irq_config(
+    const os_device_desc *dev)
+{
+  uint32_t i;
+
+  if (dev == NULL || dev->resources == NULL)
+    {
+      return NULL;
+    }
+
+  for (i = 0u; i < dev->resource_count; i++)
+    {
+      if (dev->resources[i].kind == OS_RESOURCE_IRQ &&
+          dev->resources[i].config != NULL &&
+          dev->resources[i].config_size >= sizeof(struct stm32h7_irq_config))
+        {
+          return (const struct stm32h7_irq_config *)(uintptr_t)
+              dev->resources[i].config;
+        }
+    }
+
+  return NULL;
+}
+
 static os_result stm32h7_usb_start(os_usb_udc_backend *hw,
                                    uintptr_t setup_dma_addr)
 {
@@ -254,21 +283,31 @@ static os_result stm32h7_usb_start(os_usb_udc_backend *hw,
   CLEAR_BIT(usb->GINTMSK,
             USB_OTG_GINTMSK_IISOIXFRM | USB_OTG_GINTMSK_PXFRM_IISOOXFRM);
 
-  /* Program DWC2 Packet FIFO SRAM via static .bss stub (Rx first, then Tx 0..N-1) */
-  g_usb_fifo_stub.Instance = usb;
-  if (HAL_PCDEx_SetRxFiFo(&g_usb_fifo_stub, cfg->rx_fifo_words) != HAL_OK)
-    {
-      return USB_HW_RES(OS_IO_ERROR);
-    }
+  /* Program DWC2 Packet FIFO SRAM directly (Rx first, then Tx 0..N-1).
+   * Semantically identical to HAL_PCDEx_SetRxFiFo / HAL_PCDEx_SetTxFiFo
+   * without reserving a 1,256-byte dummy PCD_HandleTypeDef in .bss.
+   */
+  {
+    uint32_t tx_offset = cfg->rx_fifo_words;
 
-  for (i = 0u; i < cfg->tx_fifo_count; i++)
-    {
-      if (HAL_PCDEx_SetTxFiFo(&g_usb_fifo_stub, (uint8_t)i,
-                              cfg->tx_fifo_words[i]) != HAL_OK)
-        {
-          return USB_HW_RES(OS_IO_ERROR);
-        }
-    }
+    WRITE_REG(usb->GRXFSIZ, tx_offset);
+    for (i = 0u; i < cfg->tx_fifo_count; i++)
+      {
+        uint32_t fifo_words = cfg->tx_fifo_words[i];
+        uint32_t reg_val = (fifo_words << 16) | tx_offset;
+
+        if (i == 0u)
+          {
+            WRITE_REG(usb->DIEPTXF0_HNPTXFSIZ, reg_val);
+          }
+        else
+          {
+            WRITE_REG(usb->DIEPTXF[i - 1u], reg_val);
+          }
+
+        tx_offset += fifo_words;
+      }
+  }
 
   reset_ep_state(priv);
   priv->setup_dma_addr = setup_dma_addr;
@@ -287,6 +326,16 @@ static os_result stm32h7_usb_start(os_usb_udc_backend *hw,
       (void)USB_EP0_OutStart(usb, 0u, NULL);
     }
 
+  if (!priv->irq_attached)
+    {
+      res = os_device_irq_attach(priv->dev, 0u, &priv->irq_listener);
+      if (res.code != OS_OK)
+        {
+          return USB_HW_RES(res.code);
+        }
+      priv->irq_attached = true;
+    }
+
   priv->started = true;
   (void)USB_DevConnect(usb);
   (void)USB_EnableGlobalInt(usb);
@@ -297,6 +346,8 @@ static void stm32h7_usb_stop(os_usb_udc_backend *hw)
 {
   stm32h7_usb_device_port *priv = port_from_hw(hw);
   irqstate_t flags;
+  bool detach_irq;
+  IRQn_Type irqn;
 
   if (priv == NULL || priv->usb == NULL)
     {
@@ -307,10 +358,18 @@ static void stm32h7_usb_stop(os_usb_udc_backend *hw)
   priv->started = false;
   priv->setup_dma_addr = 0u;
   priv->last_setup_dma_addr = 0u;
+  detach_irq = priv->irq_attached;
+  irqn = priv->attached_irqn;
+  priv->irq_attached = false;
   (void)USB_DisableGlobalInt(priv->usb);
   (void)USB_DevDisconnect(priv->usb);
   (void)USB_StopDevice(priv->usb);
   spin_unlock_irqrestore(&priv->lock, flags);
+
+  if (detach_irq)
+    {
+      stm32h7_irq_detach(irqn);
+    }
 }
 
 static os_result stm32h7_usb_set_address(os_usb_udc_backend *hw, uint8_t addr)
@@ -1354,7 +1413,7 @@ static os_result validate_hw_config(const struct stm32h7_usb_device_hw_config *c
   uint32_t max_words;
   uint32_t i;
 
-  if (cfg == NULL || cfg->instance != USB1_OTG_HS)
+  if (cfg == NULL || cfg->instance == NULL || !IS_PCD_ALL_INSTANCE(cfg->instance))
     {
       return USB_HW_RES(OS_INVALID_ARGUMENT);
     }
@@ -1403,7 +1462,8 @@ static os_result stm32h7_usb_device_probe(
     const os_device_desc *dev,
     const struct stm32h7_usb_device_hw_config *cfg)
 {
-  stm32h7_usb_device_port *priv = &g_usb_ports[0];
+  const struct stm32h7_irq_config *irq_cfg;
+  stm32h7_usb_device_port *priv;
   os_usb_dev_port *port;
   os_result res;
 
@@ -1412,22 +1472,21 @@ static os_result stm32h7_usb_device_probe(
       return USB_HW_RES(OS_INVALID_ARGUMENT);
     }
 
+  if (dev->drv_priv == 0u)
+    {
+      return USB_HW_RES(OS_UNAVAILABLE);
+    }
+
   res = validate_hw_config(cfg);
   if (res.code != OS_OK)
     {
       return res;
     }
 
-  if (priv->in_use)
+  irq_cfg = find_usb_irq_config(dev);
+  if (irq_cfg == NULL)
     {
-      if (priv->dev != NULL && os_usb_dev_port_from_device(priv->dev) != NULL)
-        {
-          return USB_HW_RES(OS_CONFIG_CONFLICT);
-        }
-
-      /* Prior DTB was torn down by os_usb_dev_family_reset(); reclaim slot cleanly */
-      stm32h7_irq_detach(OTG_HS_IRQn);
-      memset(priv, 0, sizeof(*priv));
+      return USB_HW_RES(OS_NOT_FOUND);
     }
 
   if (cfg->phy_itface == USB_OTG_EMBEDDED_PHY)
@@ -1446,26 +1505,20 @@ static os_result stm32h7_usb_device_probe(
         }
     }
 
+  priv = (stm32h7_usb_device_port *)dev->drv_priv;
   memset(priv, 0, sizeof(*priv));
   priv->hw.ops = &g_stm32h7_usb_ops;
   priv->irq_listener.on_irq = on_usb_irq;
   priv->dev = dev;
   priv->hw_cfg = cfg;
   priv->usb = cfg->instance;
+  priv->attached_irqn = irq_cfg->irqn;
   spin_lock_init(&priv->lock);
   reset_ep_state(priv);
-
-  res = os_device_irq_attach(dev, 0u, &priv->irq_listener);
-  if (res.code != OS_OK)
-    {
-      memset(priv, 0, sizeof(*priv));
-      return USB_HW_RES(res.code);
-    }
 
   port = os_usb_udc_register(dev, &priv->hw);
   if (port == NULL)
     {
-      stm32h7_irq_detach(OTG_HS_IRQn);
       memset(priv, 0, sizeof(*priv));
       return USB_HW_RES(OS_CONFIG_CONFLICT);
     }
@@ -1473,12 +1526,13 @@ static os_result stm32h7_usb_device_probe(
   priv->port = port;
   priv->in_use = true;
 
-  /* Remain soft-disconnected and parked (clocks gated, IRQ masked by boot.c)
-   * until the application explicitly invokes os_usb_dev_connect().
+  /* Remain soft-disconnected and parked (clocks gated, IRQ unattached/masked)
+   * until os_usb_dev_connect() invokes stm32h7_usb_start().
    */
   return OS_RESULT_OK;
 }
 
-OS_DRIVER(stm32h7_usb_device_driver,
-          struct stm32h7_usb_device_hw_config,
-          stm32h7_usb_device_probe);
+OS_DRIVER_WITH_PRIV(stm32h7_usb_device_driver,
+                    struct stm32h7_usb_device_hw_config,
+                    stm32h7_usb_device_priv_storage,
+                    stm32h7_usb_device_probe);

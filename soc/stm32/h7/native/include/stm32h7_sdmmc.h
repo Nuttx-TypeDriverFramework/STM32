@@ -15,22 +15,23 @@ extern "C" {
 
 struct stm32h7_sdmmc_driver_config
 {
-  SDMMC_TypeDef              *instance;
-  uint32_t                    instance_number;     /* 1 or 2 */
-  uint32_t                    register_base;
-  uint64_t                    hal_periph_clk;      /* RCC_PERIPHCLK_SDMMC */
-  uint8_t                     idma_master_id;      /* 6 (SDMMC1) or 7 (SDMMC2) */
-  uint8_t                     bus_width;           /* 1, 4, or 8 */
-  uint8_t                     media_policy;        /* os_sdmmc_media_policy */
-  uint8_t                     irq_priority;        /* 8..15 */
-  IRQn_Type                   irqn;                /* SDMMC1_IRQn(49) / SDMMC2_IRQn(124) */
-  bool                        removable;
-  bool                        cd_active_low;
-  bool                        wp_active_low;
-  stm32h7_pin_hw_entry        cmd_pin;
-  const stm32h7_pin_hw_entry *cd_pin;              /* NULL when no hardware CD pin */
-  const stm32h7_pin_hw_entry *wp_pin;              /* NULL when no hardware WP pin */
+  SDMMC_TypeDef   *instance;
+  uint32_t         instance_number;     /* 1 or 2 */
+  uint8_t          idma_master_id;      /* 6 (SDMMC1) or 7 (SDMMC2) */
+  uint8_t          bus_width;           /* 1, 4, or 8 */
+  uint8_t          media_policy;        /* os_sdmmc_media_policy */
+  uint8_t          irq_priority;        /* 8..15 (CD EXTI priority; also Poll mode) */
+  bool             removable;
+  bool             cd_active_low;
+  bool             wp_active_low;
+  stm32h7_pin_spec cd_pin;              /* STM32H7_PIN_SPEC_NONE when absent */
+  stm32h7_pin_spec wp_pin;              /* STM32H7_PIN_SPEC_NONE when absent */
 };
+
+typedef struct stm32h7_sdmmc_priv_storage
+{
+  _Alignas(64) uint8_t opaque[960];
+} stm32h7_sdmmc_priv_storage;
 
 OS_DRIVER_DECLARE(stm32h7_sdmmc_driver, struct stm32h7_sdmmc_driver_config);
 

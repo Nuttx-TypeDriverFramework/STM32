@@ -18,12 +18,23 @@
 #include <stm32h7xx_ll_gpio.h>
 #include <stm32h7xx_ll_system.h>
 
-/* Lock C <-> C# Stm32H7Providers.cs GPIO mode/pull/speed numeric parity */
-_Static_assert(GPIO_MODE_INPUT     == 0UL,  "GPIO_MODE_INPUT mismatch");
-_Static_assert(GPIO_MODE_OUTPUT_PP == 1UL,  "GPIO_MODE_OUTPUT_PP mismatch");
-_Static_assert(GPIO_MODE_AF_PP     == 2UL,  "GPIO_MODE_AF_PP mismatch");
-_Static_assert(GPIO_MODE_OUTPUT_OD == 17UL, "GPIO_MODE_OUTPUT_OD mismatch");
-_Static_assert(GPIO_MODE_AF_OD     == 18UL, "GPIO_MODE_AF_OD mismatch");
+/* Lock C <-> C# Stm32H7PinSpec.cs & HAL GPIO mode/pull/speed numeric parity */
+_Static_assert(sizeof(stm32h7_pin_spec) == 4u, "stm32h7_pin_spec must be 4 bytes");
+_Static_assert(GPIO_NOPULL == 0UL, "GPIO_NOPULL mismatch");
+_Static_assert(GPIO_PULLUP == 1UL, "GPIO_PULLUP mismatch");
+_Static_assert(GPIO_PULLDOWN == 2UL, "GPIO_PULLDOWN mismatch");
+_Static_assert(GPIO_SPEED_FREQ_LOW == 0UL, "GPIO_SPEED_FREQ_LOW mismatch");
+_Static_assert(GPIO_SPEED_FREQ_VERY_HIGH == 3UL, "GPIO_SPEED_FREQ_VERY_HIGH mismatch");
+
+static const uint32_t k_hal_gpio_modes[6] =
+{
+  [STM32H7_PIN_MODE_INPUT]     = GPIO_MODE_INPUT,
+  [STM32H7_PIN_MODE_OUTPUT_PP] = GPIO_MODE_OUTPUT_PP,
+  [STM32H7_PIN_MODE_OUTPUT_OD] = GPIO_MODE_OUTPUT_OD,
+  [STM32H7_PIN_MODE_AF_PP]     = GPIO_MODE_AF_PP,
+  [STM32H7_PIN_MODE_AF_OD]     = GPIO_MODE_AF_OD,
+  [STM32H7_PIN_MODE_ANALOG]    = GPIO_MODE_ANALOG
+};
 
 #define GPIO_RESULT(c)          ((os_result){ (c), OS_DOMAIN_GPIO, 0u, 0u })
 #define STM32H7_MAX_GPIO_PORTS  11u
@@ -32,11 +43,10 @@ _Static_assert(GPIO_MODE_AF_OD     == 18UL, "GPIO_MODE_AF_OD mismatch");
 
 typedef struct stm32h7_exti_slot
 {
-  stm32h7_exti_cb_t cb;
-  void             *arg;
-  uint8_t           port_index;
-  uint8_t           irq_priority;
-  bool              attached;
+  stm32h7_exti_listener *listener;
+  uint8_t                port_index;
+  uint8_t                irq_priority;
+  bool                   attached;
 } stm32h7_exti_slot;
 
 struct stm32h7_gpio_state
@@ -145,25 +155,51 @@ GPIO_TypeDef *stm32h7_gpio_port_by_index(uint32_t port_index)
   return k_gpio_ports[port_index].port;
 }
 
-static bool hw_entry_valid(const stm32h7_pin_hw_entry *entry)
+bool stm32h7_pin_spec_valid(stm32h7_pin_spec spec)
 {
-  if (entry == NULL || entry->port_index >= STM32H7_MAX_GPIO_PORTS)
+  uint8_t port;
+  uint8_t line;
+  uint8_t mode;
+  uint8_t pull;
+  uint8_t speed;
+  uint8_t af;
+
+  if ((spec & STM32H7_PIN_SPEC_RESERVED_MASK) != 0u)
     {
       return false;
     }
 
-  return entry->port != NULL &&
-         entry->port == k_gpio_ports[entry->port_index].port &&
-         k_gpio_ports[entry->port_index].ahb4_periph != 0u &&
-         entry->pin_mask != 0u &&
-         (entry->pin_mask & (entry->pin_mask - 1u)) == 0u &&
-         entry->pin_mask <= GPIO_PIN_15;
+  port  = stm32h7_pin_port(spec);
+  line  = stm32h7_pin_line(spec);
+  mode  = stm32h7_pin_mode(spec);
+  pull  = stm32h7_pin_pull(spec);
+  speed = stm32h7_pin_speed(spec);
+  af    = stm32h7_pin_af(spec);
+
+  if (port >= STM32H7_MAX_GPIO_PORTS ||
+      line >= 16u ||
+      mode > (uint8_t)STM32H7_PIN_MODE_ANALOG ||
+      pull > GPIO_PULLDOWN ||
+      speed > GPIO_SPEED_FREQ_VERY_HIGH ||
+      af > 15u)
+    {
+      return false;
+    }
+
+  return k_gpio_ports[port].port != NULL &&
+         k_gpio_ports[port].ahb4_periph != 0u;
 }
 
-static void apply_hal_pin(const stm32h7_pin_hw_entry *entry)
+static void apply_hal_pin(stm32h7_pin_spec spec)
 {
   GPIO_InitTypeDef init = { 0 };
-  uint32_t ahb4_periph = k_gpio_ports[entry->port_index].ahb4_periph;
+  uint8_t port_index = stm32h7_pin_port(spec);
+  uint8_t line = stm32h7_pin_line(spec);
+  uint8_t mode = stm32h7_pin_mode(spec);
+  bool analog_switch = stm32h7_pin_analog_switch(spec);
+  GPIO_TypeDef *port = k_gpio_ports[port_index].port;
+  uint32_t ahb4_periph = k_gpio_ports[port_index].ahb4_periph;
+  uint32_t pin_mask = UINT32_C(1) << line;
 
   (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_AHB4_GRP1, ahb4_periph,
                                      true, false);
@@ -171,86 +207,88 @@ static void apply_hal_pin(const stm32h7_pin_hw_entry *entry)
   /* Configure SYSCFG PMCR analog switch on dual-pad PA0/PA1/PC2/PC3 pins:
    * *_CLOSE connects the *_C analog pad to the GPIO cell; *_OPEN isolates it.
    */
-  if (entry->port_index == 0u &&
-      (entry->pin_mask == GPIO_PIN_0 || entry->pin_mask == GPIO_PIN_1))
+  if (port_index == 0u && (line == 0u || line == 1u))
     {
       (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_APB4_GRP1,
                                          LL_APB4_GRP1_PERIPH_SYSCFG,
                                          true, false);
-      if (entry->pin_mask == GPIO_PIN_0)
+      if (line == 0u)
         {
           HAL_SYSCFG_AnalogSwitchConfig(
               SYSCFG_SWITCH_PA0,
-              entry->analog_switch ? SYSCFG_SWITCH_PA0_CLOSE :
-                                     SYSCFG_SWITCH_PA0_OPEN);
+              analog_switch ? SYSCFG_SWITCH_PA0_CLOSE :
+                              SYSCFG_SWITCH_PA0_OPEN);
         }
       else
         {
           HAL_SYSCFG_AnalogSwitchConfig(
               SYSCFG_SWITCH_PA1,
-              entry->analog_switch ? SYSCFG_SWITCH_PA1_CLOSE :
-                                     SYSCFG_SWITCH_PA1_OPEN);
+              analog_switch ? SYSCFG_SWITCH_PA1_CLOSE :
+                              SYSCFG_SWITCH_PA1_OPEN);
         }
     }
-  else if (entry->port_index == 2u &&
-           (entry->pin_mask == GPIO_PIN_2 || entry->pin_mask == GPIO_PIN_3))
+  else if (port_index == 2u && (line == 2u || line == 3u))
     {
       (void)stm32h7_ll_bus_clock_control(STM32H7_LL_BUS_APB4_GRP1,
                                          LL_APB4_GRP1_PERIPH_SYSCFG,
                                          true, false);
-      if (entry->pin_mask == GPIO_PIN_2)
+      if (line == 2u)
         {
           HAL_SYSCFG_AnalogSwitchConfig(
               SYSCFG_SWITCH_PC2,
-              entry->analog_switch ? SYSCFG_SWITCH_PC2_CLOSE :
-                                     SYSCFG_SWITCH_PC2_OPEN);
+              analog_switch ? SYSCFG_SWITCH_PC2_CLOSE :
+                              SYSCFG_SWITCH_PC2_OPEN);
         }
       else
         {
           HAL_SYSCFG_AnalogSwitchConfig(
               SYSCFG_SWITCH_PC3,
-              entry->analog_switch ? SYSCFG_SWITCH_PC3_CLOSE :
-                                     SYSCFG_SWITCH_PC3_OPEN);
+              analog_switch ? SYSCFG_SWITCH_PC3_CLOSE :
+                              SYSCFG_SWITCH_PC3_OPEN);
         }
     }
 
-  if (entry->mode == GPIO_MODE_OUTPUT_PP || entry->mode == GPIO_MODE_OUTPUT_OD)
+  if (mode == (uint8_t)STM32H7_PIN_MODE_OUTPUT_PP ||
+      mode == (uint8_t)STM32H7_PIN_MODE_OUTPUT_OD)
     {
-      /* Pre-drive output latch (HIGH when pull-up, e.g. active-low SPI CS)
-       * before switching MODER so external slaves never observe a glitch.
+      /* Pre-drive output latch into BSRR strictly from initial_high
+       * before switching MODER so active-low resets/CS never glitch at boot.
        */
-      HAL_GPIO_WritePin(entry->port, (uint16_t)entry->pin_mask,
-                        entry->pull == GPIO_PULLUP ? GPIO_PIN_SET : GPIO_PIN_RESET);
+      HAL_GPIO_WritePin(port, (uint16_t)pin_mask,
+                        stm32h7_pin_initial_high(spec) ?
+                        GPIO_PIN_SET : GPIO_PIN_RESET);
     }
 
-  init.Pin       = entry->pin_mask;
-  init.Mode      = entry->mode;
-  init.Pull      = entry->pull;
-  init.Speed     = entry->speed;
-  init.Alternate = entry->alternate;
-  HAL_GPIO_Init(entry->port, &init);
+  init.Pin       = pin_mask;
+  init.Mode      = k_hal_gpio_modes[mode];
+  init.Pull      = stm32h7_pin_pull(spec);
+  init.Speed     = stm32h7_pin_speed(spec);
+  init.Alternate = stm32h7_pin_af(spec);
+  HAL_GPIO_Init(port, &init);
 }
 
-os_result stm32h7_gpio_claim_early_pin(const stm32h7_pin_hw_entry *entry)
+os_result stm32h7_gpio_claim_early_pin(stm32h7_pin_spec spec)
 {
   irqstate_t flags;
+  uint8_t port_index;
   uint16_t bit;
 
-  if (!hw_entry_valid(entry))
+  if (!stm32h7_pin_spec_valid(spec))
     {
       return GPIO_RESULT(OS_INVALID_ARGUMENT);
     }
 
-  bit = (uint16_t)entry->pin_mask;
+  port_index = stm32h7_pin_port(spec);
+  bit = (uint16_t)(1u << stm32h7_pin_line(spec));
   flags = spin_lock_irqsave(&g_gpio_state.lock);
-  if ((g_gpio_state.device_claimed_mask[entry->port_index] & bit) != 0u)
+  if ((g_gpio_state.device_claimed_mask[port_index] & bit) != 0u)
     {
       spin_unlock_irqrestore(&g_gpio_state.lock, flags);
       return GPIO_RESULT(OS_CONFIG_CONFLICT);
     }
 
-  g_gpio_state.early_console_mask[entry->port_index] |= bit;
-  apply_hal_pin(entry);
+  g_gpio_state.early_console_mask[port_index] |= bit;
+  apply_hal_pin(spec);
   spin_unlock_irqrestore(&g_gpio_state.lock, flags);
   return OS_RESULT_OK;
 }
@@ -283,11 +321,12 @@ void stm32h7_gpio_release_early_pin(uint32_t port_index, uint32_t pin_mask)
   spin_unlock_irqrestore(&g_gpio_state.lock, flags);
 }
 
-void stm32h7_gpio_write_pin(const stm32h7_pin_hw_entry *entry, bool high)
+void stm32h7_gpio_write_pin(stm32h7_pin_spec spec, bool high)
 {
-  if (entry != NULL && entry->port != NULL)
+  if (stm32h7_pin_spec_valid(spec))
     {
-      HAL_GPIO_WritePin(entry->port, (uint16_t)entry->pin_mask,
+      HAL_GPIO_WritePin(k_gpio_ports[stm32h7_pin_port(spec)].port,
+                        (uint16_t)(1u << stm32h7_pin_line(spec)),
                         high ? GPIO_PIN_SET : GPIO_PIN_RESET);
     }
 }
@@ -362,6 +401,37 @@ os_result stm32h7_gpio_read_claimed_pin(uint32_t port_index,
   return OS_RESULT_OK;
 }
 
+os_result stm32h7_gpio_toggle_claimed_pin(uint32_t port_index,
+                                          uint32_t line)
+{
+  GPIO_TypeDef *port;
+  uint16_t bit;
+  irqstate_t flags;
+
+  if (port_index >= STM32H7_MAX_GPIO_PORTS || line > 15u)
+    {
+      return GPIO_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  port = k_gpio_ports[port_index].port;
+  if (port == NULL)
+    {
+      return GPIO_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  bit = (uint16_t)(1u << line);
+  flags = spin_lock_irqsave(&g_gpio_state.lock);
+  if ((g_gpio_state.device_claimed_mask[port_index] & bit) == 0u)
+    {
+      spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+      return GPIO_RESULT(OS_CONFIG_CONFLICT);
+    }
+
+  HAL_GPIO_TogglePin(port, bit);
+  spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+  return OS_RESULT_OK;
+}
+
 os_result stm32h7_gpio_set_claimed_pin_open_drain(uint32_t port_index,
                                                   uint32_t line,
                                                   bool open_drain)
@@ -396,6 +466,31 @@ os_result stm32h7_gpio_set_claimed_pin_open_drain(uint32_t port_index,
   return OS_RESULT_OK;
 }
 
+os_result stm32h7_gpio_reconfigure_claimed_pin(stm32h7_pin_spec spec)
+{
+  uint8_t port_index;
+  uint16_t bit;
+  irqstate_t flags;
+
+  if (!stm32h7_pin_spec_valid(spec))
+    {
+      return GPIO_RESULT(OS_INVALID_ARGUMENT);
+    }
+
+  port_index = stm32h7_pin_port(spec);
+  bit = (uint16_t)(1u << stm32h7_pin_line(spec));
+  flags = spin_lock_irqsave(&g_gpio_state.lock);
+  if ((g_gpio_state.device_claimed_mask[port_index] & bit) == 0u)
+    {
+      spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+      return GPIO_RESULT(OS_CONFIG_CONFLICT);
+    }
+
+  apply_hal_pin(spec);
+  spin_unlock_irqrestore(&g_gpio_state.lock, flags);
+  return OS_RESULT_OK;
+}
+
 static uint32_t exti_line_to_vec_idx(uint32_t line)
 {
   if (line <= 4u)
@@ -409,19 +504,6 @@ static uint32_t exti_line_to_vec_idx(uint32_t line)
     }
 
   return 6u;
-}
-
-static uint32_t pin_mask_to_line(uint32_t pin_mask)
-{
-  uint32_t line = 0u;
-
-  while (line < STM32H7_EXTI_LINE_COUNT &&
-         (pin_mask & (UINT32_C(1) << line)) == 0u)
-    {
-      line++;
-    }
-
-  return line;
 }
 
 static int stm32h7_exti_isr(int nuttx_irq, void *context, void *arg)
@@ -442,8 +524,7 @@ static int stm32h7_exti_isr(int nuttx_irq, void *context, void *arg)
   for (line = (uint32_t)vec->line_lo; line <= (uint32_t)vec->line_hi; line++)
     {
       uint32_t ll_mask = k_ll_exti_lines[line];
-      stm32h7_exti_cb_t cb = NULL;
-      void *cb_arg = NULL;
+      stm32h7_exti_listener *listener = NULL;
       irqstate_t flags;
 
       if (LL_EXTI_IsEnabledIT_0_31(ll_mask) == 0u ||
@@ -457,14 +538,13 @@ static int stm32h7_exti_isr(int nuttx_irq, void *context, void *arg)
       flags = spin_lock_irqsave(&g_gpio_state.lock);
       if (g_gpio_state.exti_slots[line].attached)
         {
-          cb = g_gpio_state.exti_slots[line].cb;
-          cb_arg = g_gpio_state.exti_slots[line].arg;
+          listener = g_gpio_state.exti_slots[line].listener;
         }
       spin_unlock_irqrestore(&g_gpio_state.lock, flags);
 
-      if (cb != NULL)
+      if (listener != NULL && listener->on_exti != NULL)
         {
-          cb(line, cb_arg);
+          listener->on_exti(listener, line);
         }
     }
 
@@ -494,8 +574,7 @@ static void exti_detach_locked(uint32_t port_index, uint32_t line)
   LL_EXTI_DisableFallingTrig_0_31(ll_mask);
   LL_EXTI_ClearFlag_0_31(ll_mask);
 
-  g_gpio_state.exti_slots[line].cb           = NULL;
-  g_gpio_state.exti_slots[line].arg          = NULL;
+  g_gpio_state.exti_slots[line].listener     = NULL;
   g_gpio_state.exti_slots[line].port_index   = 0u;
   g_gpio_state.exti_slots[line].irq_priority = 0u;
   g_gpio_state.exti_slots[line].attached     = false;
@@ -533,8 +612,7 @@ os_result stm32h7_gpio_exti_attach(uint32_t port_index,
                                    uint32_t line,
                                    stm32h7_exti_edge edge,
                                    uint8_t irq_priority,
-                                   stm32h7_exti_cb_t cb,
-                                   void *arg)
+                                   stm32h7_exti_listener *listener)
 {
   uint32_t edge_bits = (uint32_t)edge;
   uint32_t ll_mask;
@@ -546,7 +624,8 @@ os_result stm32h7_gpio_exti_attach(uint32_t port_index,
   if (port_index >= STM32H7_MAX_GPIO_PORTS ||
       k_gpio_ports[port_index].port == NULL ||
       line >= STM32H7_EXTI_LINE_COUNT ||
-      cb == NULL ||
+      listener == NULL ||
+      listener->on_exti == NULL ||
       edge_bits < (uint32_t)STM32H7_EXTI_RISING ||
       edge_bits > (uint32_t)STM32H7_EXTI_BOTH ||
       irq_priority < 8u || irq_priority > 15u)
@@ -637,8 +716,7 @@ os_result stm32h7_gpio_exti_attach(uint32_t port_index,
       HAL_NVIC_SetPriority(vec->irqn, min_prio, 0u);
     }
 
-  g_gpio_state.exti_slots[line].cb           = cb;
-  g_gpio_state.exti_slots[line].arg          = arg;
+  g_gpio_state.exti_slots[line].listener     = listener;
   g_gpio_state.exti_slots[line].port_index   = (uint8_t)port_index;
   g_gpio_state.exti_slots[line].irq_priority = irq_priority;
   g_gpio_state.exti_slots[line].attached     = true;
@@ -675,48 +753,51 @@ static os_result gpio_apply(const struct stm32h7_gpio_config *hw)
   irqstate_t flags;
   uint32_t i;
 
-  if (hw == NULL || hw->entries == NULL || hw->entry_count == 0u)
+  if (hw == NULL || hw->pins == NULL || hw->pin_count == 0u)
     {
       return GPIO_RESULT(OS_INVALID_ARGUMENT);
     }
 
   flags = spin_lock_irqsave(&g_gpio_state.lock);
-  for (i = 0u; i < hw->entry_count; i++)
+  for (i = 0u; i < hw->pin_count; i++)
     {
-      const stm32h7_pin_hw_entry *e = &hw->entries[i];
+      stm32h7_pin_spec spec = hw->pins[i];
+      uint8_t port_index;
       uint16_t bit;
 
-      if (!hw_entry_valid(e))
+      if (!stm32h7_pin_spec_valid(spec))
         {
           spin_unlock_irqrestore(&g_gpio_state.lock, flags);
           return GPIO_RESULT(OS_INVALID_ARGUMENT);
         }
 
-      bit = (uint16_t)e->pin_mask;
-      if (((g_gpio_state.device_claimed_mask[e->port_index] |
-            batch_mask[e->port_index]) & bit) != 0u)
+      port_index = stm32h7_pin_port(spec);
+      bit = (uint16_t)(1u << stm32h7_pin_line(spec));
+      if (((g_gpio_state.device_claimed_mask[port_index] |
+            batch_mask[port_index]) & bit) != 0u)
         {
           spin_unlock_irqrestore(&g_gpio_state.lock, flags);
           return GPIO_RESULT(OS_CONFIG_CONFLICT);
         }
 
-      batch_mask[e->port_index] |= bit;
+      batch_mask[port_index] |= bit;
     }
 
-  for (i = 0u; i < hw->entry_count; i++)
+  for (i = 0u; i < hw->pin_count; i++)
     {
-      const stm32h7_pin_hw_entry *e = &hw->entries[i];
-      uint16_t bit = (uint16_t)e->pin_mask;
+      stm32h7_pin_spec spec = hw->pins[i];
+      uint8_t port_index = stm32h7_pin_port(spec);
+      uint16_t bit = (uint16_t)(1u << stm32h7_pin_line(spec));
 
-      if ((g_gpio_state.early_console_mask[e->port_index] & bit) != 0u)
+      if ((g_gpio_state.early_console_mask[port_index] & bit) != 0u)
         {
           reclaim_early = true;
-          rec_port = e->port_index;
-          rec_mask = e->pin_mask;
-          rec_mode = e->mode;
-          rec_af   = e->alternate;
+          rec_port = port_index;
+          rec_mask = (uint32_t)bit;
+          rec_mode = k_hal_gpio_modes[stm32h7_pin_mode(spec)];
+          rec_af   = stm32h7_pin_af(spec);
         }
-      g_gpio_state.device_claimed_mask[e->port_index] |= bit;
+      g_gpio_state.device_claimed_mask[port_index] |= bit;
     }
   spin_unlock_irqrestore(&g_gpio_state.lock, flags);
 
@@ -734,9 +815,9 @@ static os_result gpio_apply(const struct stm32h7_gpio_config *hw)
 #endif
 
   flags = spin_lock_irqsave(&g_gpio_state.lock);
-  for (i = 0u; i < hw->entry_count; i++)
+  for (i = 0u; i < hw->pin_count; i++)
     {
-      apply_hal_pin(&hw->entries[i]);
+      apply_hal_pin(hw->pins[i]);
     }
   spin_unlock_irqrestore(&g_gpio_state.lock, flags);
   return OS_RESULT_OK;
@@ -747,25 +828,32 @@ static os_result gpio_release(const struct stm32h7_gpio_config *hw)
   irqstate_t flags;
   uint32_t i;
 
-  if (hw == NULL || hw->entries == NULL || hw->entry_count == 0u)
+  if (hw == NULL || hw->pins == NULL || hw->pin_count == 0u)
     {
       return GPIO_RESULT(OS_INVALID_ARGUMENT);
     }
 
   flags = spin_lock_irqsave(&g_gpio_state.lock);
-  for (i = 0u; i < hw->entry_count; i++)
+  for (i = 0u; i < hw->pin_count; i++)
     {
-      const stm32h7_pin_hw_entry *e = &hw->entries[i];
-      if (!hw_entry_valid(e))
+      stm32h7_pin_spec spec = hw->pins[i];
+      uint8_t port_index;
+      uint8_t line;
+      uint16_t bit;
+
+      if (!stm32h7_pin_spec_valid(spec))
         {
           continue;
         }
 
-      exti_detach_locked(e->port_index, pin_mask_to_line(e->pin_mask));
-      g_gpio_state.device_claimed_mask[e->port_index] &= (uint16_t)~e->pin_mask;
-      if ((g_gpio_state.early_console_mask[e->port_index] & e->pin_mask) == 0u)
+      port_index = stm32h7_pin_port(spec);
+      line = stm32h7_pin_line(spec);
+      bit = (uint16_t)(1u << line);
+      exti_detach_locked(port_index, line);
+      g_gpio_state.device_claimed_mask[port_index] &= (uint16_t)~bit;
+      if ((g_gpio_state.early_console_mask[port_index] & bit) == 0u)
         {
-          HAL_GPIO_DeInit(e->port, e->pin_mask);
+          HAL_GPIO_DeInit(k_gpio_ports[port_index].port, (uint32_t)bit);
         }
     }
 

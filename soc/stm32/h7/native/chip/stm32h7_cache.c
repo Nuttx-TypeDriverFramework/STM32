@@ -49,12 +49,51 @@ const os_cache_ops g_stm32h7_cache_ops =
   .clean_invalidate = stm32h7_dcache_clean_invalidate
 };
 
+/* Decode ARMv7-M MPU RASR AP/XN per ARMv7-M ARM Table B3-15 (privileged) */
+static uint8_t decode_mpu_rasr_access(uint32_t rasr)
+{
+  uint32_t ap = (rasr & MPU_RASR_AP_Msk) >> MPU_RASR_AP_Pos;
+  bool xn = (rasr & MPU_RASR_XN_Msk) != 0u;
+  uint8_t access;
+
+  switch (ap)
+    {
+      case 0u: /* MPU_REGION_NO_ACCESS */
+        return OS_MEMORY_ACCESS_NONE;
+      case 1u: /* MPU_REGION_PRIV_RW */
+      case 2u: /* MPU_REGION_PRIV_RW_URO */
+      case 3u: /* MPU_REGION_FULL_ACCESS */
+        access = OS_MEMORY_ACCESS_RW;
+        break;
+      case 5u: /* MPU_REGION_PRIV_RO */
+      case 6u: /* MPU_REGION_PRIV_RO_URO */
+      case 7u: /* RO */
+        access = OS_MEMORY_ACCESS_READ;
+        break;
+      default:
+        return OS_MEMORY_ACCESS_NONE;
+    }
+
+  if (!xn)
+    {
+      access |= OS_MEMORY_ACCESS_EXECUTE;
+    }
+
+  return access;
+}
+
 /* Decode ARMv7-M MPU RASR TEX/C/B per ARMv7-M ARM Table B3-13 */
 static uint8_t decode_mpu_rasr_policy(uint32_t rasr, bool force_wt)
 {
   uint32_t tex = (rasr & MPU_RASR_TEX_Msk) >> MPU_RASR_TEX_Pos;
   bool c = (rasr & MPU_RASR_C_Msk) != 0u;
   bool b = (rasr & MPU_RASR_B_Msk) != 0u;
+
+  /* AP == 0 (NO_ACCESS, e.g. Region 0 guard) is never cacheable */
+  if ((rasr & MPU_RASR_AP_Msk) == 0u)
+    {
+      return OS_CACHE_POLICY_NONE;
+    }
 
   /* On Cortex-M7, Shareable Normal regions are forced Non-Cacheable in L1 */
   if ((rasr & MPU_RASR_S_Msk) != 0u)
@@ -127,7 +166,22 @@ static uint8_t decode_default_map_policy(uintptr_t base, bool force_wt)
     }
 }
 
-os_result stm32h7_query_sram_cache_policy(uintptr_t base, size_t length,
+static uint8_t decode_default_map_access(uintptr_t base)
+{
+  switch ((uint32_t)base >> 29)
+    {
+      case 0u: /* 0x00000000..0x1FFFFFFF Code/ITCM */
+      case 1u: /* 0x20000000..0x3FFFFFFF SRAM */
+      case 3u: /* 0x60000000..0x7FFFFFFF External RAM */
+      case 4u: /* 0x80000000..0x9FFFFFFF External RAM */
+        return (uint8_t)(OS_MEMORY_ACCESS_RW | OS_MEMORY_ACCESS_EXECUTE);
+      default:
+        return OS_MEMORY_ACCESS_RW;
+    }
+}
+
+os_result stm32h7_query_mpu_window_policy(uintptr_t base, size_t length,
+                                          uint8_t *out_access,
                                           uint8_t *out_policy,
                                           uint16_t *out_line_bytes)
 {
@@ -139,6 +193,7 @@ os_result stm32h7_query_sram_cache_policy(uintptr_t base, size_t length,
   bool partial_overlap = false;
   bool dcache_on;
   bool force_wt;
+  uint8_t access;
   uint8_t policy;
 
   if (out_policy == NULL || out_line_bytes == NULL || length == 0u ||
@@ -244,7 +299,15 @@ os_result stm32h7_query_sram_cache_policy(uintptr_t base, size_t length,
   force_wt = (SCB->CACR & (SCB_CACR_FORCEWT_Msk | SCB_CACR_SIWT_Msk)) != 0u;
   leave_critical_section(flags);
 
-  if (!dcache_on)
+  access = has_mpu_match ?
+           decode_mpu_rasr_access(matched_rasr) :
+           decode_default_map_access(base);
+  if (out_access != NULL)
+    {
+      *out_access = access;
+    }
+
+  if (access == OS_MEMORY_ACCESS_NONE || !dcache_on)
     {
       *out_policy = OS_CACHE_POLICY_NONE;
       *out_line_bytes = 0u;
@@ -259,4 +322,12 @@ os_result stm32h7_query_sram_cache_policy(uintptr_t base, size_t length,
   *out_line_bytes = policy == OS_CACHE_POLICY_NONE ?
                     0u : STM32H7_DCACHE_LINE_BYTES;
   return OS_RESULT_OK;
+}
+
+os_result stm32h7_query_sram_cache_policy(uintptr_t base, size_t length,
+                                          uint8_t *out_policy,
+                                          uint16_t *out_line_bytes)
+{
+  return stm32h7_query_mpu_window_policy(base, length, NULL,
+                                         out_policy, out_line_bytes);
 }

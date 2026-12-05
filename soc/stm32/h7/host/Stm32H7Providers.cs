@@ -8,7 +8,8 @@ public enum Stm32H7GpioPinMode
     OutputPushPull = 1,
     OutputOpenDrain = 2,
     AlternatePushPull = 3,
-    AlternateOpenDrain = 4
+    AlternateOpenDrain = 4,
+    Analog = 5
 }
 
 public sealed record Stm32H7ProviderNode(string Symbol, string Header, ResourceKind Kind, CValue? ConfigSchema = null) : IProviderNode
@@ -26,34 +27,23 @@ public static class Stm32H7Providers
     internal const string HalHeader = "<stm32h7xx_hal.h>";
     internal const string LlBusHeader = "<stm32h7xx_ll_bus.h>";
 
-    internal static readonly CType PinEntryType = new("stm32h7_pin_hw_entry", GpioHeader);
-    internal static readonly CType DmaRouteType = new("stm32h7_dma_route_hw_config", DmaHeader);
+    public const int MaxPinsPerResource = 64;
 
-    internal static readonly CStruct PinEntrySchema = new(
-        PinEntryType,
-        [
-            new CField("port", new CIdent("GPIOA_BASE", HalHeader, 0x58020000UL, CIntKind.UIntPtr)),
-            new CField("pin_mask", new CIdent("GPIO_PIN_0", HalHeader, 1UL, CIntKind.U32)),
-            new CField("port_index", new CInt(0, CIntKind.U32)),
-            new CField("pin_id", new CInt(0, CIntKind.U32)),
-            new CField("mode", new CIdent("GPIO_MODE_AF_PP", HalHeader, 2UL, CIntKind.U32)),
-            new CField("pull", new CIdent("GPIO_PULLUP", HalHeader, 1UL, CIntKind.U32)),
-            new CField("speed", new CIdent("GPIO_SPEED_FREQ_VERY_HIGH", HalHeader, 3UL, CIntKind.U32)),
-            new CField("alternate", new CInt(0, CIntKind.U32)),
-            new CField("analog_switch", new CBool(false))
-        ]);
+    internal static readonly CType PinSpecType = new("stm32h7_pin_spec", GpioHeader);
+    internal static readonly CType DmaRouteType = new("stm32h7_dma_route_hw_config", DmaHeader);
 
     internal static readonly CStruct DmaRouteSchema = new(
         DmaRouteType,
         [
-            new CField("controller", new CIdent("DMA1_BASE", HalHeader, 0x40020000UL, CIntKind.UIntPtr)),
-            new CField("stream", new CIdent("DMA1_Stream0_BASE", HalHeader, 0x40020010UL, CIntKind.UIntPtr)),
+            new CField("controller_base", new CIdent("DMA1_BASE", HalHeader, 0x40020000UL, CIntKind.UIntPtr)),
+            new CField("stream_base", new CIdent("DMA1_Stream0_BASE", HalHeader, 0x40020010UL, CIntKind.UIntPtr)),
             new CField("stream_number", new CInt(0, CIntKind.U32)),
             new CField("master_id", new CInt(PartSelection.Dma1MasterId, CIntKind.U32)),
             new CField("request", new CInt(0, CIntKind.U32)),
             new CField("priority", new CIdent("DMA_PRIORITY_LOW", HalHeader, 0UL, CIntKind.U32)),
             new CField("irqn", new CInt(0, CIntKind.I32)),
-            new CField("irq_priority", new CInt(8, CIntKind.U8))
+            new CField("irq_priority", new CInt(8, CIntKind.U8)),
+            new CField("is_bdma", new CBool(false))
         ]);
 
     private static readonly CStruct RccSchema = new(
@@ -67,14 +57,9 @@ public static class Stm32H7Providers
     private static readonly CStruct GpioSchema = new(
         new CType("stm32h7_gpio_config_t", GpioHeader),
         [
-            new CField("entries", new CArray(PinEntryType,
-            [
-                PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema,
-                PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema,
-                PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema,
-                PinEntrySchema, PinEntrySchema, PinEntrySchema, PinEntrySchema
-            ])),
-            new CField("entry_count", new CInt(16, CIntKind.U32))
+            new CField("pins", new CArray(PinSpecType,
+                Enumerable.Repeat<CValue>(new CInt(0UL, CIntKind.Hex32), MaxPinsPerResource).ToArray())),
+            new CField("pin_count", new CInt((ulong)MaxPinsPerResource, CIntKind.U32))
         ]);
 
     private static readonly CStruct IrqSchema = new(
@@ -91,8 +76,6 @@ public static class Stm32H7Providers
 
     public static IReadOnlyList<IProviderNode> All { get; } = [Rcc, Gpio, Irq, Dma];
 
-    internal static ulong GpioPortBase(uint portIndex) => 0x58020000UL + portIndex * 0x400UL;
-
     internal static ulong DmaControllerBase(string controllerName) => controllerName switch
     {
         "DMA1" => 0x40020000UL,
@@ -102,7 +85,9 @@ public static class Stm32H7Providers
     };
 
     internal static ulong DmaStreamBase(string controllerName, int streamNumber) =>
-        DmaControllerBase(controllerName) + 0x10UL + (ulong)streamNumber * 0x18UL;
+        controllerName == "BDMA"
+            ? DmaControllerBase(controllerName) + 0x08UL + (ulong)streamNumber * 0x14UL
+            : DmaControllerBase(controllerName) + 0x10UL + (ulong)streamNumber * 0x18UL;
 
     internal static (string Macro, ulong Value) GpioModeIdent(Stm32H7GpioPinMode mode) => mode switch
     {
@@ -111,6 +96,7 @@ public static class Stm32H7Providers
         Stm32H7GpioPinMode.OutputOpenDrain => ("GPIO_MODE_OUTPUT_OD", 17UL),
         Stm32H7GpioPinMode.AlternatePushPull => ("GPIO_MODE_AF_PP", 2UL),
         Stm32H7GpioPinMode.AlternateOpenDrain => ("GPIO_MODE_AF_OD", 18UL),
+        Stm32H7GpioPinMode.Analog => ("GPIO_MODE_ANALOG", 3UL),
         _ => throw new InvalidDataException($"OSCFG_PIN_CONFLICT: Unsupported STM32H7 GPIO pin mode '{mode}'.")
     };
 
@@ -146,40 +132,27 @@ public static class Stm32H7Providers
         _ => ("DMA_PRIORITY_LOW", 0UL)
     };
 
-    internal static CStruct BuildPinEntry(
+    public static CInt BuildPinSpec(
         ChipPin pin,
         uint alternate,
         Stm32H7GpioPinMode mode,
         int pullKind,
-        int speedKind)
-    {
-        var (modeMacro, modeVal) = GpioModeIdent(mode);
-        var (pullMacro, pullVal) = GpioPullIdent(pullKind);
-        var (speedMacro, speedVal) = GpioSpeedIdent(speedKind);
+        int speedKind,
+        bool initialHigh = false,
+        bool? closeAnalogSwitch = null) =>
+        new(Stm32H7PinSpec.Pack(pin, alternate, mode, pullKind, speedKind, initialHigh, closeAnalogSwitch),
+            CIntKind.Hex32);
 
-        return new CStruct(
-            PinEntryType,
-            [
-                new CField("port", new CIdent(pin.PortMacro + "_BASE", HalHeader, GpioPortBase(pin.PortIndex), CIntKind.UIntPtr)),
-                new CField("pin_mask", new CIdent("GPIO_PIN_" + pin.Line, HalHeader, 1UL << (int)pin.Line, CIntKind.U32)),
-                new CField("port_index", new CInt(pin.PortIndex, CIntKind.U32)),
-                new CField("pin_id", new CInt(pin.PinId, CIntKind.U32)),
-                new CField("mode", new CIdent(modeMacro, HalHeader, modeVal, CIntKind.U32)),
-                new CField("pull", new CIdent(pullMacro, HalHeader, pullVal, CIntKind.U32)),
-                new CField("speed", new CIdent(speedMacro, HalHeader, speedVal, CIntKind.U32)),
-                new CField("alternate", new CInt(alternate, CIntKind.U32)),
-                new CField("analog_switch", new CBool(pin.IsAnalogSwitchPad))
-            ]);
-    }
-
-    internal static CStruct BuildPinEntry(
+    public static CInt BuildPinSpec(
         ChipPin pin,
         uint alternate,
         bool alternateFunction,
         bool openDrain,
         int pullKind,
-        int speedKind) =>
-        BuildPinEntry(
+        int speedKind,
+        bool initialHigh = false,
+        bool? closeAnalogSwitch = null) =>
+        BuildPinSpec(
             pin,
             alternate,
             (alternateFunction, openDrain) switch
@@ -190,7 +163,17 @@ public static class Stm32H7Providers
                 (false, true) => Stm32H7GpioPinMode.OutputOpenDrain
             },
             pullKind,
-            speedKind);
+            speedKind,
+            initialHigh,
+            closeAnalogSwitch);
+
+    public static CStruct BuildGpioConfig(IReadOnlyList<CValue> pinSpecs) =>
+        new(
+            Gpio.ConfigType,
+            [
+                new CField("pins", new CArray(PinSpecType, pinSpecs)),
+                new CField("pin_count", new CInt((ulong)pinSpecs.Count, CIntKind.U32))
+            ]);
 
     internal static CStruct BuildDmaRoute(
         ChipDmaStream stream,
@@ -200,18 +183,22 @@ public static class Stm32H7Providers
         byte irqPriority)
     {
         string ctrlName = stream.Controller.Name;
+        bool isBdma = stream.Controller.IsBdma;
+        string streamMacro = isBdma ? $"{ctrlName}_Channel{stream.Number}_BASE" : $"{ctrlName}_Stream{stream.Number}_BASE";
+        string irqnMacro = isBdma ? $"{ctrlName}_Channel{stream.Number}_IRQn" : $"{ctrlName}_Stream{stream.Number}_IRQn";
         var (prioMacro, prioVal) = DmaPriorityIdent(priority);
         return new CStruct(
             DmaRouteType,
             [
-                new CField("controller", new CIdent(stream.Controller.InstanceMacro + "_BASE", HalHeader, DmaControllerBase(ctrlName), CIntKind.UIntPtr)),
-                new CField("stream", new CIdent($"{ctrlName}_Stream{stream.Number}_BASE", HalHeader, DmaStreamBase(ctrlName, stream.Number), CIntKind.UIntPtr)),
+                new CField("controller_base", new CIdent(stream.Controller.InstanceMacro + "_BASE", HalHeader, DmaControllerBase(ctrlName), CIntKind.UIntPtr)),
+                new CField("stream_base", new CIdent(streamMacro, HalHeader, DmaStreamBase(ctrlName, stream.Number), CIntKind.UIntPtr)),
                 new CField("stream_number", new CInt((ulong)stream.Number, CIntKind.U32)),
                 new CField("master_id", new CInt(stream.Controller.MasterId, CIntKind.U32)),
                 new CField("request", new CIdent(requestMacro, HalHeader, (ulong)Math.Max(0, requestNumber), CIntKind.U32)),
                 new CField("priority", new CIdent(prioMacro, HalHeader, prioVal, CIntKind.U32)),
-                new CField("irqn", new CIdent($"{ctrlName}_Stream{stream.Number}_IRQn", HalHeader, unchecked((ulong)(long)stream.InterruptNumber), CIntKind.I32)),
-                new CField("irq_priority", new CInt(irqPriority, CIntKind.U8))
+                new CField("irqn", new CIdent(irqnMacro, HalHeader, unchecked((ulong)(long)stream.InterruptNumber), CIntKind.I32)),
+                new CField("irq_priority", new CInt(irqPriority, CIntKind.U8)),
+                new CField("is_bdma", new CBool(isBdma))
             ]);
     }
 }

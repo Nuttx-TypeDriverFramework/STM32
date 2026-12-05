@@ -101,7 +101,7 @@ static void retire_stage0_resources(bool gate_unclaimed_clock)
 
 void stm32h7_early_uart_init(const stm32h7_early_uart_config_t *cfg)
 {
-  stm32h7_pin_hw_entry tx_entry;
+  stm32h7_pin_spec tx_spec;
   uint32_t ker_hz;
   uint32_t div;
 
@@ -136,18 +136,48 @@ void stm32h7_early_uart_init(const stm32h7_early_uart_config_t *cfg)
     }
 
   /* H6: Register early console TX pin through GPIO Provider */
-  tx_entry.port          = stm32h7_gpio_port_by_index(cfg->tx_port_index);
-  tx_entry.pin_mask      = cfg->tx_pin_mask;
-  tx_entry.port_index    = cfg->tx_port_index;
-  tx_entry.pin_id        = cfg->tx_pin_id;
-  tx_entry.mode          = cfg->tx_mode;
-  tx_entry.pull          = cfg->tx_pull;
-  tx_entry.speed         = cfg->tx_speed;
-  tx_entry.alternate     = cfg->tx_alternate;
-  tx_entry.analog_switch = cfg->tx_analog_switch;
+  {
+    uint32_t tx_line = cfg->tx_pin_id & 0x0Fu;
+    stm32h7_pin_mode_t pin_mode;
 
-  if (tx_entry.port == NULL ||
-      stm32h7_gpio_claim_early_pin(&tx_entry).code != OS_OK)
+    if (cfg->tx_mode == GPIO_MODE_AF_PP)
+      {
+        pin_mode = STM32H7_PIN_MODE_AF_PP;
+      }
+    else if (cfg->tx_mode == GPIO_MODE_AF_OD)
+      {
+        pin_mode = STM32H7_PIN_MODE_AF_OD;
+      }
+    else
+      {
+        stm32h7_rcc_release_early_clock((uint8_t)cfg->bus_group,
+                                        cfg->ll_bus_periph);
+        return;
+      }
+
+    if (stm32h7_gpio_port_by_index(cfg->tx_port_index) == NULL ||
+        (UINT32_C(1) << tx_line) != cfg->tx_pin_mask ||
+        cfg->tx_alternate > 15u ||
+        cfg->tx_pull > GPIO_PULLDOWN ||
+        cfg->tx_speed > GPIO_SPEED_FREQ_VERY_HIGH)
+      {
+        stm32h7_rcc_release_early_clock((uint8_t)cfg->bus_group,
+                                        cfg->ll_bus_periph);
+        return;
+      }
+
+    tx_spec = STM32H7_PIN_SPEC(
+        cfg->tx_port_index,
+        tx_line,
+        pin_mode,
+        cfg->tx_pull,
+        cfg->tx_speed,
+        cfg->tx_alternate,
+        false,
+        cfg->tx_analog_switch);
+  }
+
+  if (stm32h7_gpio_claim_early_pin(tx_spec).code != OS_OK)
     {
       stm32h7_rcc_release_early_clock((uint8_t)cfg->bus_group,
                                       cfg->ll_bus_periph);

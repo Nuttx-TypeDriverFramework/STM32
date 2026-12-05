@@ -20,7 +20,7 @@ public sealed record FmcSdramTiming(
     byte RpDelay,
     byte RcdDelay);
 
-public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor
+public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor, IStm32H7ClockConsumer
 {
     public const uint MaxSdclkHz = 137_500_000u;
     public const ulong MinSizeBytes = 1UL * 1024UL * 1024UL;
@@ -61,8 +61,7 @@ public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor
             new CField("cache_policy", MapCachePolicyIdent(CachePolicy.WriteBack)),
             new CField("read_burst", new CBool(true)),
             new CField("write_protection", new CBool(false)),
-            new CField("allow_execute", new CBool(false)),
-            new CField("add_to_heap", new CBool(true))
+            new CField("allow_execute", new CBool(false))
         ]);
 
     public static DriverRef DriverRef { get; } = new(
@@ -105,7 +104,6 @@ public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor
     public CachePolicy CachePolicy { get; }
     public bool WriteProtection { get; }
     public bool AllowExecute { get; }
-    public bool AddToHeap { get; }
     public string? WindowName { get; }
     public bool SharedBusPins { get; }
 
@@ -210,7 +208,6 @@ public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor
         CachePolicy cachePolicy = CachePolicy.WriteBack,
         bool writeProtection = false,
         bool allowExecute = false,
-        bool addToHeap = true,
         string? windowName = null,
         bool sharedBusPins = false,
         Stm32H7FmcSdramNode? primaryBank = null,
@@ -259,7 +256,6 @@ public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor
         CachePolicy = cachePolicy;
         WriteProtection = writeProtection;
         AllowExecute = allowExecute;
-        AddToHeap = addToHeap;
         WindowName = windowName;
         SharedBusPins = sharedBusPins;
         this.primaryBank = primaryBank;
@@ -313,54 +309,42 @@ public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor
             string sdckeSignal = Bank == FmcSdramBank.Bank2 ? "FMC_SDCKE1" : "FMC_SDCKE0";
             string sdneSignal = Bank == FmcSdramBank.Bank2 ? "FMC_SDNE1" : "FMC_SDNE0";
 
-            // Group 1 (<= 12 pins): Control + Bank Address + Byte Masks
-            var ctrlGroup = new List<(ChipPin Pin, string Signal)>(12)
+            // All SDRAM pins (control + bank address + byte masks + address + data) in a single
+            // unified GPIO resource (up to 64 packed 32-bit pin specs per standard FDT cell array).
+            var allPins = new List<(ChipPin Pin, string Signal)>(64)
             {
                 (Sdcke, sdckeSignal),
                 (Sdne, sdneSignal)
             };
             if (!SharedBusPins)
             {
-                if (Sdclk is not null) ctrlGroup.Add((Sdclk, "FMC_SDCLK"));
-                if (Sdnras is not null) ctrlGroup.Add((Sdnras, "FMC_SDNRAS"));
-                if (Sdncas is not null) ctrlGroup.Add((Sdncas, "FMC_SDNCAS"));
-                if (Sdnwe is not null) ctrlGroup.Add((Sdnwe, "FMC_SDNWE"));
+                if (Sdclk is not null) allPins.Add((Sdclk, "FMC_SDCLK"));
+                if (Sdnras is not null) allPins.Add((Sdnras, "FMC_SDNRAS"));
+                if (Sdncas is not null) allPins.Add((Sdncas, "FMC_SDNCAS"));
+                if (Sdnwe is not null) allPins.Add((Sdnwe, "FMC_SDNWE"));
                 for (int i = 0; i < BankAddressPins.Count; i++)
                 {
                     if (BankAddressPins[i] is { } ba)
-                        ctrlGroup.Add((ba, $"FMC_BA{i}"));
+                        allPins.Add((ba, $"FMC_BA{i}"));
                 }
                 for (int i = 0; i < ByteMaskPins.Count; i++)
                 {
                     if (ByteMaskPins[i] is { } nbl)
-                        ctrlGroup.Add((nbl, $"FMC_NBL{i}"));
+                        allPins.Add((nbl, $"FMC_NBL{i}"));
                 }
-            }
-            foreach (var use in EmitGpioChunks(ctrlGroup))
-                yield return use;
-
-            if (!SharedBusPins)
-            {
-                // Group 2 (<= 13 pins): Address A0..A12
-                var addrGroup = new List<(ChipPin Pin, string Signal)>(AddressPins.Count);
                 for (int i = 0; i < AddressPins.Count; i++)
                 {
                     if (AddressPins[i] is { } a)
-                        addrGroup.Add((a, $"FMC_A{i}"));
+                        allPins.Add((a, $"FMC_A{i}"));
                 }
-                foreach (var use in EmitGpioChunks(addrGroup))
-                    yield return use;
-
-                // Group 3 (<= 16 pins per chunk): Data D0..D15 (and D16..D31 if 32-bit)
-                var dataGroup = new List<(ChipPin Pin, string Signal)>(DataPins.Count);
                 for (int i = 0; i < DataPins.Count; i++)
                 {
                     if (DataPins[i] is { } d)
-                        dataGroup.Add((d, $"FMC_D{i}"));
+                        allPins.Add((d, $"FMC_D{i}"));
                 }
-                foreach (var use in EmitGpioChunks(dataGroup))
-                    yield return use;
             }
+            foreach (var use in EmitGpioChunks(allPins))
+                yield return use;
         }
     }
 
@@ -389,9 +373,41 @@ public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor
             new CField("cache_policy", MapCachePolicyIdent(CachePolicy)),
             new CField("read_burst", new CBool(ReadBurst)),
             new CField("write_protection", new CBool(WriteProtection)),
-            new CField("allow_execute", new CBool(AllowExecute)),
-            new CField("add_to_heap", new CBool(AddToHeap))
+            new CField("allow_execute", new CBool(AllowExecute))
         ]);
+
+    public void ValidateAgainstClockPlan(Stm32H7ClockPlan plan, ValidationContext ctx)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(ctx);
+
+        uint fwFmcHz = plan.FmcKernelHz(Instance);
+        if (fwFmcHz == 0u)
+        {
+            ctx.Error(Source, "OSCFG_CLOCK_CONFLICT",
+                $"FMC SDRAM '{Name}' requires a non-zero firmware FMC kernel clock, got 0 Hz.");
+            return;
+        }
+        uint devFmcHz = Clock.HasZeroDivider() ? fwFmcHz : Clock.Plan.FmcKernelHz(Instance);
+        if (devFmcHz != fwFmcHz)
+        {
+            ctx.Error(Source, "OSCFG_CLOCK_CONFLICT",
+                $"FMC SDRAM '{Name}' expects FMC kernel clock {devFmcHz} Hz, which conflicts with firmware FMC clock {fwFmcHz} Hz compiled from the main board.");
+        }
+    }
+
+    internal static void ValidateAlsoSupportClock(
+        Stm32H7FirmwareClockContext fwClock,
+        SourceRef source,
+        ValidationContext ctx)
+    {
+        uint fwFmcHz = fwClock.Plan.FmcKerHz;
+        if (fwFmcHz == 0u)
+        {
+            ctx.Error(source, "OSCFG_CLOCK_CONFLICT",
+                "Firmware.AlsoSupport includes STM32H7_FMC_SDRAM, which requires a non-zero firmware FMC kernel clock, got 0 Hz.");
+        }
+    }
 
     public void Validate(ValidationContext ctx)
     {
@@ -459,12 +475,6 @@ public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor
                         $"FMC SDRAM secondary bank '{Name}' internalBanks ({InternalBanks}) cannot exceed primary bank '{primaryBank.Name}' internalBanks ({primaryBank.InternalBanks}).");
                 }
             }
-        }
-
-        if (WriteProtection && AddToHeap)
-        {
-            ctx.Error(Source, "OSCFG_VALUE_RANGE",
-                $"FMC SDRAM '{Name}' cannot enable both WriteProtection=true and AddToHeap=true (read-only SDRAM cannot back the writable kernel heap).");
         }
 
         ctx.CheckConsistentValue(
@@ -721,33 +731,30 @@ public sealed class Stm32H7FmcSdramNode : IDeviceNode, IMemoryWindowContributor
 
     private static IEnumerable<ResourceUse> EmitGpioChunks(List<(ChipPin Pin, string Signal)> group)
     {
-        const int maxPerResource = 16;
+        const int maxPerResource = Stm32H7Providers.MaxPinsPerResource;
         for (int offset = 0; offset < group.Count; offset += maxPerResource)
         {
             int count = Math.Min(maxPerResource, group.Count - offset);
-            var entries = new List<CValue>(count);
-            var claims = new List<ResourceKey>(count);
+            var pinSpecs = new CValue[count];
+            var claims = new ResourceKey[count];
             for (int i = 0; i < count; i++)
             {
                 var (pin, sig) = group[offset + i];
                 uint af = TryLookupAf(pin, sig);
-                entries.Add(Stm32H7Providers.BuildPinEntry(
+                pinSpecs[i] = Stm32H7Providers.BuildPinSpec(
                     pin,
                     alternate: af,
                     mode: Stm32H7GpioPinMode.AlternatePushPull,
                     pullKind: 0, // GPIO_NOPULL
                     speedKind: 3 // GPIO_SPEED_FREQ_VERY_HIGH
-                ));
-                claims.Add(new ResourceKey("pin", pin.GpioName));
+                );
+                claims[i] = new ResourceKey("pin", pin.GpioName);
             }
 
-            var pinCfg = new CStruct(
-                Stm32H7Providers.Gpio.ConfigType,
-                [
-                    new CField("entries", new CArray(Stm32H7Providers.PinEntryType, entries)),
-                    new CField("entry_count", new CInt((ulong)entries.Count, CIntKind.U32))
-                ]);
-            yield return new ResourceUse(Stm32H7Providers.Gpio, pinCfg, claims);
+            yield return new ResourceUse(
+                Stm32H7Providers.Gpio,
+                Stm32H7Providers.BuildGpioConfig(pinSpecs),
+                claims);
         }
     }
 
@@ -804,7 +811,6 @@ public static class Stm32H7FmcSdram
         CachePolicy cachePolicy = CachePolicy.WriteBack,
         bool writeProtection = false,
         bool allowExecute = false,
-        bool addToHeap = true,
         string? windowName = null,
         SourceRef? source = null,
         [CallerFilePath] string callerFile = "",
@@ -846,7 +852,6 @@ public static class Stm32H7FmcSdram
             cachePolicy: cachePolicy,
             writeProtection: writeProtection,
             allowExecute: allowExecute,
-            addToHeap: addToHeap,
             windowName: windowName,
             sharedBusPins: false,
             source: source,
@@ -875,7 +880,6 @@ public static class Stm32H7FmcSdram
         CachePolicy cachePolicy = CachePolicy.WriteBack,
         bool writeProtection = false,
         bool allowExecute = false,
-        bool addToHeap = true,
         string? windowName = null,
         SourceRef? source = null,
         [CallerFilePath] string callerFile = "",
@@ -913,7 +917,6 @@ public static class Stm32H7FmcSdram
             cachePolicy: cachePolicy,
             writeProtection: writeProtection,
             allowExecute: allowExecute,
-            addToHeap: addToHeap,
             windowName: windowName,
             sharedBusPins: true,
             primaryBank: primaryBank,
@@ -929,5 +932,14 @@ public static class Stm32H7FmcSdram
         new(
             Driver: Stm32H7FmcSdramNode.DriverRef,
             MaxDevices: maxDevices,
+            Source: new SourceRef(file, member));
+
+    public static DriverCapacity Max(
+        int devices,
+        [CallerFilePath] string file = "",
+        [CallerMemberName] string member = "") =>
+        new(
+            Driver: Stm32H7FmcSdramNode.DriverRef,
+            MaxDevices: devices,
             Source: new SourceRef(file, member));
 }

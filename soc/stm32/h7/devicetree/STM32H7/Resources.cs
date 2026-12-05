@@ -2,17 +2,70 @@ namespace ST.STM32.STM32H7;
 
 public sealed class ADCPeripheral : Peripheral
 {
-    internal ADCPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
+    private readonly int? dmaRequest;
+
+    internal ADCPeripheral(
+        PartSelection part,
+        string name,
+        string instanceMacro,
+        string source,
+        uint instanceNumber = 0,
+        uint registerBase = 0,
+        int irq = 0,
+        string irqMacro = "",
+        int? dmaRequest = null,
+        string dmaRequestMacro = "",
+        bool usesBdma = false,
+        bool isAdc3V90 = false,
+        byte maxResolutionBits = 16,
+        bool supportsInternalChannels = false,
+        string busGroupMacro = "",
+        ulong busGroupVal = 0,
+        string busPeriphMacro = "",
+        ulong busPeriphVal = 0,
+        string periphClkMacro = "",
+        ulong periphClkVal = 0)
+        : base(part, name, instanceMacro, source)
+    {
+        InstanceNumber = instanceNumber;
+        RegisterBase = registerBase;
+        InterruptNumber = irq;
+        IrqMacro = irqMacro;
+        this.dmaRequest = dmaRequest;
+        DmaRequestMacro = dmaRequestMacro;
+        UsesBdma = usesBdma;
+        IsAdc3V90 = isAdc3V90;
+        MaxResolutionBits = maxResolutionBits;
+        SupportsInternalChannels = supportsInternalChannels;
+        BusGroupMacro = busGroupMacro;
+        BusGroupVal = busGroupVal;
+        BusPeriphMacro = busPeriphMacro;
+        BusPeriphVal = busPeriphVal;
+        PeriphClkMacro = periphClkMacro;
+        PeriphClkVal = periphClkVal;
+    }
+
+    public uint InstanceNumber { get; }
+    public uint RegisterBase { get; }
+    public int InterruptNumber { get; }
+    public string IrqMacro { get; }
+    public bool HasDmaRequest => dmaRequest.HasValue;
+    public int DmaRequestNumber => dmaRequest ?? throw new InvalidDataException($"OSCFG_DMA_DOMAIN: {Part.Part} {Name} has no DMA request route.");
+    public string DmaRequestMacro { get; }
+    public bool UsesBdma { get; }
+    public bool IsAdc3V90 { get; }
+    public byte MaxResolutionBits { get; }
+    public bool SupportsInternalChannels { get; }
+    public string BusGroupMacro { get; }
+    public ulong BusGroupVal { get; }
+    public string BusPeriphMacro { get; }
+    public ulong BusPeriphVal { get; }
+    public string PeriphClkMacro { get; }
+    public ulong PeriphClkVal { get; }
 }
 public sealed class ARTPeripheral : Peripheral
 {
     internal ARTPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
-}
-public sealed class BDMAPeripheral : Peripheral
-{
-    internal BDMAPeripheral(PartSelection part, string name, string instanceMacro, string source)
         : base(part, name, instanceMacro, source) { }
 }
 public sealed class CECPeripheral : Peripheral
@@ -87,8 +140,52 @@ public sealed class DTSPeripheral : Peripheral
 }
 public sealed class ETHPeripheral : Peripheral
 {
-    internal ETHPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
+    internal ETHPeripheral(
+        PartSelection part,
+        string name,
+        string instanceMacro,
+        string source,
+        uint registerBase = 0,
+        int irq = 0,
+        string irqMacro = "",
+        uint dmaMasterId = 0,
+        string busGroupMacro = "",
+        ulong busGroupVal = 0,
+        string macBusPeriphMacro = "",
+        ulong macBusPeriphVal = 0,
+        string txBusPeriphMacro = "",
+        ulong txBusPeriphVal = 0,
+        string rxBusPeriphMacro = "",
+        ulong rxBusPeriphVal = 0)
+        : base(part, name, instanceMacro, source)
+    {
+        RegisterBase = registerBase;
+        InterruptNumber = irq;
+        IrqMacro = irqMacro;
+        DmaMasterId = dmaMasterId;
+        BusGroupMacro = busGroupMacro;
+        BusGroupVal = busGroupVal;
+        MacBusPeriphMacro = macBusPeriphMacro;
+        MacBusPeriphVal = macBusPeriphVal;
+        TxBusPeriphMacro = txBusPeriphMacro;
+        TxBusPeriphVal = txBusPeriphVal;
+        RxBusPeriphMacro = rxBusPeriphMacro;
+        RxBusPeriphVal = rxBusPeriphVal;
+    }
+
+    public uint RegisterBase { get; }
+    public int InterruptNumber { get; }
+    public string IrqMacro { get; }
+    public uint DmaMasterId { get; }
+    public string BusGroupMacro { get; }
+    public ulong BusGroupVal { get; }
+    public string MacBusPeriphMacro { get; }
+    public ulong MacBusPeriphVal { get; }
+    public string TxBusPeriphMacro { get; }
+    public ulong TxBusPeriphVal { get; }
+    public string RxBusPeriphMacro { get; }
+    public ulong RxBusPeriphVal { get; }
+    public ulong CombinedBusPeriphVal => MacBusPeriphVal | TxBusPeriphVal | RxBusPeriphVal;
 }
 public sealed class EXTIPeripheral : Peripheral
 {
@@ -97,8 +194,51 @@ public sealed class EXTIPeripheral : Peripheral
 }
 public sealed class FDCANPeripheral : Peripheral
 {
-    internal FDCANPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
+    internal FDCANPeripheral(
+        PartSelection part,
+        string name,
+        string instanceMacro,
+        string source,
+        uint instanceNumber = 0,
+        uint registerBase = 0,
+        int it0Irq = 0,
+        string it0IrqMacro = "",
+        int it1Irq = 0,
+        string it1IrqMacro = "",
+        string busGroupMacro = "",
+        ulong busGroupVal = 0,
+        string busPeriphMacro = "",
+        ulong busPeriphVal = 0,
+        string periphClkMacro = "",
+        ulong periphClkVal = 0)
+        : base(part, name, instanceMacro, source)
+    {
+        InstanceNumber = instanceNumber;
+        RegisterBase = registerBase;
+        It0InterruptNumber = it0Irq;
+        It0IrqMacro = it0IrqMacro;
+        It1InterruptNumber = it1Irq;
+        It1IrqMacro = it1IrqMacro;
+        BusGroupMacro = busGroupMacro;
+        BusGroupVal = busGroupVal;
+        BusPeriphMacro = busPeriphMacro;
+        BusPeriphVal = busPeriphVal;
+        PeriphClkMacro = periphClkMacro;
+        PeriphClkVal = periphClkVal;
+    }
+
+    public uint InstanceNumber { get; }
+    public uint RegisterBase { get; }
+    public int It0InterruptNumber { get; }
+    public string It0IrqMacro { get; }
+    public int It1InterruptNumber { get; }
+    public string It1IrqMacro { get; }
+    public string BusGroupMacro { get; }
+    public ulong BusGroupVal { get; }
+    public string BusPeriphMacro { get; }
+    public ulong BusPeriphVal { get; }
+    public string PeriphClkMacro { get; }
+    public ulong PeriphClkVal { get; }
 }
 public sealed class FLASHPeripheral : Peripheral
 {
@@ -173,8 +313,63 @@ public sealed class HSEMPeripheral : Peripheral
 }
 public sealed class I2CPeripheral : Peripheral
 {
-    internal I2CPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
+    private readonly int? rxRequest;
+    private readonly int? txRequest;
+
+    internal I2CPeripheral(
+        PartSelection part,
+        string name,
+        string instanceMacro,
+        string source,
+        uint instanceNumber = 0,
+        uint registerBase = 0,
+        int evIrq = 0,
+        int erIrq = 0,
+        int? rx = null,
+        int? tx = null,
+        bool usesBdma = false,
+        string busGroupMacro = "",
+        ulong busGroupVal = 0,
+        string busPeriphMacro = "",
+        ulong busPeriphVal = 0,
+        string periphClkMacro = "",
+        ulong periphClkVal = 0)
+        : base(part, name, instanceMacro, source)
+    {
+        InstanceNumber = instanceNumber;
+        RegisterBase = registerBase;
+        EvInterruptNumber = evIrq;
+        ErInterruptNumber = erIrq;
+        rxRequest = rx;
+        txRequest = tx;
+        UsesBdma = usesBdma;
+        BusGroupMacro = busGroupMacro;
+        BusGroupVal = busGroupVal;
+        BusPeriphMacro = busPeriphMacro;
+        BusPeriphVal = busPeriphVal;
+        PeriphClkMacro = periphClkMacro;
+        PeriphClkVal = periphClkVal;
+    }
+
+    public uint InstanceNumber { get; }
+    public uint RegisterBase { get; }
+    public int EvInterruptNumber { get; }
+    public int ErInterruptNumber { get; }
+    public bool HasDmaRequests => rxRequest.HasValue && txRequest.HasValue;
+    public bool UsesBdma { get; }
+    public int RxDmaRequestNumber => rxRequest ?? throw NoDma("RX");
+    public int TxDmaRequestNumber => txRequest ?? throw NoDma("TX");
+    public string RxDmaRequestMacro => UsesBdma ? $"BDMA_REQUEST_{Name}_RX" : $"DMA_REQUEST_{Name}_RX";
+    public string TxDmaRequestMacro => UsesBdma ? $"BDMA_REQUEST_{Name}_TX" : $"DMA_REQUEST_{Name}_TX";
+    public string BusGroupMacro { get; }
+    public ulong BusGroupVal { get; }
+    public string BusPeriphMacro { get; }
+    public ulong BusPeriphVal { get; }
+    public string PeriphClkMacro { get; }
+    public ulong PeriphClkVal { get; }
+
+    private InvalidDataException NoDma(string direction) =>
+        new($"OSCFG_DMA_DOMAIN: {Part.Part} {Name}.{direction} has no DMA request route");
 }
 public sealed class IWDGPeripheral : Peripheral
 {
@@ -208,8 +403,60 @@ public sealed class MDMAPeripheral : Peripheral
 }
 public sealed class OCTOSPIPeripheral : Peripheral
 {
-    internal OCTOSPIPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
+    internal OCTOSPIPeripheral(
+        PartSelection part,
+        string name,
+        string instanceMacro,
+        string source,
+        uint instanceNumber = 0,
+        uint registerBase = 0,
+        string registerBaseMacro = "",
+        uint xipBase = 0,
+        string xipBaseMacro = "",
+        int irq = 0,
+        string irqMacro = "",
+        string busGroupMacro = "",
+        ulong busGroupVal = 0,
+        string busPeriphMacro = "",
+        ulong busPeriphVal = 0,
+        string ioMgrBusPeriphMacro = "",
+        ulong ioMgrBusPeriphVal = 0,
+        string periphClkMacro = "",
+        ulong periphClkVal = 0)
+        : base(part, name, instanceMacro, source)
+    {
+        InstanceNumber = instanceNumber;
+        RegisterBase = registerBase;
+        RegisterBaseMacro = registerBaseMacro;
+        XipBase = xipBase;
+        XipBaseMacro = xipBaseMacro;
+        InterruptNumber = irq;
+        IrqMacro = irqMacro;
+        BusGroupMacro = busGroupMacro;
+        BusGroupVal = busGroupVal;
+        BusPeriphMacro = busPeriphMacro;
+        BusPeriphVal = busPeriphVal;
+        IoMgrBusPeriphMacro = ioMgrBusPeriphMacro;
+        IoMgrBusPeriphVal = ioMgrBusPeriphVal;
+        PeriphClkMacro = periphClkMacro;
+        PeriphClkVal = periphClkVal;
+    }
+
+    public uint InstanceNumber { get; }
+    public uint RegisterBase { get; }
+    public string RegisterBaseMacro { get; }
+    public uint XipBase { get; }
+    public string XipBaseMacro { get; }
+    public int InterruptNumber { get; }
+    public string IrqMacro { get; }
+    public string BusGroupMacro { get; }
+    public ulong BusGroupVal { get; }
+    public string BusPeriphMacro { get; }
+    public ulong BusPeriphVal { get; }
+    public string IoMgrBusPeriphMacro { get; }
+    public ulong IoMgrBusPeriphVal { get; }
+    public string PeriphClkMacro { get; }
+    public ulong PeriphClkVal { get; }
 }
 public sealed class OCTOSPIMPeripheral : Peripheral
 {
@@ -328,6 +575,7 @@ public sealed class SPIPeripheral : Peripheral
         int irq = 0,
         int? rx = null,
         int? tx = null,
+        bool usesBdma = false,
         string busGroupMacro = "",
         ulong busGroupVal = 0,
         string busPeriphMacro = "",
@@ -341,6 +589,7 @@ public sealed class SPIPeripheral : Peripheral
         InterruptNumber = irq;
         rxRequest = rx;
         txRequest = tx;
+        UsesBdma = usesBdma;
         BusGroupMacro = busGroupMacro;
         BusGroupVal = busGroupVal;
         BusPeriphMacro = busPeriphMacro;
@@ -353,8 +602,11 @@ public sealed class SPIPeripheral : Peripheral
     public uint RegisterBase { get; }
     public int InterruptNumber { get; }
     public bool HasDmaRequests => rxRequest.HasValue && txRequest.HasValue;
-    public int RxDmaRequestNumber => rxRequest ?? throw NoDma1("RX");
-    public int TxDmaRequestNumber => txRequest ?? throw NoDma1("TX");
+    public bool UsesBdma { get; }
+    public int RxDmaRequestNumber => rxRequest ?? throw NoDma("RX");
+    public int TxDmaRequestNumber => txRequest ?? throw NoDma("TX");
+    public string RxDmaRequestMacro => UsesBdma ? $"BDMA_REQUEST_{Name}_RX" : $"DMA_REQUEST_{Name}_RX";
+    public string TxDmaRequestMacro => UsesBdma ? $"BDMA_REQUEST_{Name}_TX" : $"DMA_REQUEST_{Name}_TX";
     public string BusGroupMacro { get; }
     public ulong BusGroupVal { get; }
     public string BusPeriphMacro { get; }
@@ -362,8 +614,8 @@ public sealed class SPIPeripheral : Peripheral
     public string PeriphClkMacro { get; }
     public ulong PeriphClkVal { get; }
 
-    private InvalidDataException NoDma1(string direction) =>
-        new($"OSCFG_REFERENCE: {Part.Part} {Name}.{direction} has no DMA1/2 request");
+    private InvalidDataException NoDma(string direction) =>
+        new($"OSCFG_DMA_DOMAIN: {Part.Part} {Name}.{direction} has no DMA request route");
 }
 public sealed class SWPMIPeripheral : Peripheral
 {
@@ -382,8 +634,48 @@ public sealed class TAMPPeripheral : Peripheral
 }
 public sealed class TIMPeripheral : Peripheral
 {
-    internal TIMPeripheral(PartSelection part, string name, string instanceMacro, string source)
-        : base(part, name, instanceMacro, source) { }
+    internal TIMPeripheral(
+        PartSelection part,
+        string name,
+        string instanceMacro,
+        string source,
+        uint instanceNumber = 0,
+        uint registerBase = 0,
+        byte maxChannels = 0,
+        byte apbBus = 0,
+        bool is32Bit = false,
+        bool hasBdtr = false,
+        bool hasTrgo = false,
+        string busGroupMacro = "",
+        ulong busGroupVal = 0,
+        string busPeriphMacro = "",
+        ulong busPeriphVal = 0)
+        : base(part, name, instanceMacro, source)
+    {
+        InstanceNumber = instanceNumber;
+        RegisterBase = registerBase;
+        MaxChannels = maxChannels;
+        ApbBus = apbBus;
+        Is32Bit = is32Bit;
+        HasBdtr = hasBdtr;
+        HasTrgo = hasTrgo;
+        BusGroupMacro = busGroupMacro;
+        BusGroupVal = busGroupVal;
+        BusPeriphMacro = busPeriphMacro;
+        BusPeriphVal = busPeriphVal;
+    }
+
+    public uint InstanceNumber { get; }
+    public uint RegisterBase { get; }
+    public byte MaxChannels { get; }
+    public byte ApbBus { get; }
+    public bool Is32Bit { get; }
+    public bool HasBdtr { get; }
+    public bool HasTrgo { get; }
+    public string BusGroupMacro { get; }
+    public ulong BusGroupVal { get; }
+    public string BusPeriphMacro { get; }
+    public ulong BusPeriphVal { get; }
 }
 public sealed class USBPeripheral : Peripheral
 {

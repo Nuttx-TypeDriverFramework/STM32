@@ -12,7 +12,7 @@ public readonly record struct SpiNvic(byte Spi = 8, byte RxDma = 8, byte TxDma =
     public SpiNvic() : this(8, 8, 8) { }
 }
 
-public sealed class Stm32H7SpiNode : SpiBusNodeBase
+public sealed class Stm32H7SpiNode : SpiBusNodeBase, IStm32H7ClockConsumer
 {
     private const string VariantHeader = Stm32H7Providers.VariantHeader;
     private const string SpiHeader = "<arch/chip/stm32h7_spi.h>";
@@ -22,17 +22,7 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
     private static readonly CStruct SpiDriverConfigSchema = new(
         new CType("stm32h7_spi_driver_config_t", SpiHeader),
         [
-            new CField("instance", new CIdent("SPI4_BASE", HalHeader, 0x40013400UL, CIntKind.UIntPtr)),
-            new CField("instance_number", new CInt(4, CIntKind.U32)),
-            new CField("register_base", new CInt(0x40013400UL, CIntKind.Hex32)),
-            new CField("hal_periph_clk", new CIdent("RCC_PERIPHCLK_SPI4", HalHeader, 8192UL, CIntKind.U64)),
-            new CField("sck_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("miso_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("mosi_pin", Stm32H7Providers.PinEntrySchema),
-            new CField("irqn", new CInt(84, CIntKind.I32)),
-            new CField("irq_priority", new CInt(8, CIntKind.U8)),
-            new CField("rx_dma", Stm32H7Providers.DmaRouteSchema),
-            new CField("tx_dma", Stm32H7Providers.DmaRouteSchema)
+            new CField("instance", new CIdent("SPI4_BASE", HalHeader, 0x40013400UL, CIntKind.UIntPtr))
         ]);
 
     public static DriverRef DriverRef { get; } = new(
@@ -42,7 +32,10 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
         ConfigSymbol: "STM32H7_SPI",
         Family: SpiFamily.Ref,
         ConfigSchema: SpiDriverConfigSchema,
-        SupportedMasterMask: (1UL << (int)PartSelection.Dma1MasterId) | (1UL << (int)PartSelection.Dma2MasterId));
+        SupportedMasterMask: (1UL << (int)PartSelection.Dma1MasterId) |
+                             (1UL << (int)PartSelection.Dma2MasterId) |
+                             (1UL << (int)PartSelection.BdmaMasterId),
+        PrivStateType: new CType("stm32h7_spi_priv_storage", SpiHeader));
 
     public PartSelection Part { get; }
     public Stm32H7ClockPlanAdapter ClockPlan { get; }
@@ -138,17 +131,12 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
                     new ResourceKey("clock-gate", $"{Instance.BusGroupVal}:0x{Instance.BusPeriphVal:X}")
                 ]);
 
-            var pinCfg = new CStruct(
-                Stm32H7Providers.Gpio.ConfigType,
-                [
-                    new CField("entries", new CArray(Stm32H7Providers.PinEntryType,
-                    [
-                        BuildSpiPinEntry(Sck, Instance.Name + "_SCK"),
-                        BuildSpiPinEntry(Miso, Instance.Name + "_MISO"),
-                        BuildSpiPinEntry(Mosi, Instance.Name + "_MOSI")
-                    ])),
-                    new CField("entry_count", new CInt(3, CIntKind.U32))
-                ]);
+            var pinCfg = Stm32H7Providers.BuildGpioConfig(
+            [
+                BuildSpiPinSpec(Sck, Instance.Name + "_SCK"),
+                BuildSpiPinSpec(Miso, Instance.Name + "_MISO"),
+                BuildSpiPinSpec(Mosi, Instance.Name + "_MOSI")
+            ]);
             yield return new ResourceUse(
                 Stm32H7Providers.Gpio,
                 pinCfg,
@@ -180,9 +168,9 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
                     yield return new ResourceUse(
                         Stm32H7Providers.Dma,
                         Stm32H7Providers.BuildDmaRoute(
-                            rxStream, $"DMA_REQUEST_{Instance.Name}_RX", rxReq, RxDmaPriority, Nvic.RxDma),
+                            rxStream, Instance.RxDmaRequestMacro, rxReq, RxDmaPriority, Nvic.RxDma),
                         [
-                            new ResourceKey("dma-stream", $"{rxStream.Controller.Name}.S{rxStream.Number}"),
+                            new ResourceKey("dma-stream", $"{rxStream.Controller.Name}.{(rxStream.IsBdma ? "CH" : "S")}{rxStream.Number}"),
                             new ResourceKey("irq", $"IRQ:{rxStream.InterruptNumber}")
                         ]);
                 }
@@ -193,9 +181,9 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
                     yield return new ResourceUse(
                         Stm32H7Providers.Dma,
                         Stm32H7Providers.BuildDmaRoute(
-                            txStream, $"DMA_REQUEST_{Instance.Name}_TX", txReq, TxDmaPriority, Nvic.TxDma),
+                            txStream, Instance.TxDmaRequestMacro, txReq, TxDmaPriority, Nvic.TxDma),
                         [
-                            new ResourceKey("dma-stream", $"{txStream.Controller.Name}.S{txStream.Number}"),
+                            new ResourceKey("dma-stream", $"{txStream.Controller.Name}.{(txStream.IsBdma ? "CH" : "S")}{txStream.Number}"),
                             new ResourceKey("irq", $"IRQ:{txStream.InterruptNumber}")
                         ]);
                 }
@@ -206,21 +194,7 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
     public override CValue HwConfig => new CStruct(
         Driver.ConfigType,
         [
-            new CField("instance", new CIdent(Instance.InstanceMacro + "_BASE", HalHeader, Instance.RegisterBase, CIntKind.UIntPtr)),
-            new CField("instance_number", new CInt(Instance.InstanceNumber, CIntKind.U32)),
-            new CField("register_base", new CInt(Instance.RegisterBase, CIntKind.Hex32)),
-            new CField("hal_periph_clk", new CIdent(Instance.PeriphClkMacro, HalHeader, Instance.PeriphClkVal, CIntKind.U64)),
-            new CField("sck_pin", BuildSpiPinEntry(Sck, Instance.Name + "_SCK")),
-            new CField("miso_pin", BuildSpiPinEntry(Miso, Instance.Name + "_MISO")),
-            new CField("mosi_pin", BuildSpiPinEntry(Mosi, Instance.Name + "_MOSI")),
-            new CField("irqn", new CIdent(Instance.Name + "_IRQn", HalHeader, unchecked((ulong)(long)Instance.InterruptNumber), CIntKind.I32)),
-            new CField("irq_priority", new CInt(Nvic.Spi, CIntKind.U8)),
-            new CField("rx_dma", Transport == TransportMode.Dma && RxDma is { } rx && Instance.HasDmaRequests
-                ? Stm32H7Providers.BuildDmaRoute(rx, $"DMA_REQUEST_{Instance.Name}_RX", Instance.RxDmaRequestNumber, RxDmaPriority, Nvic.RxDma)
-                : CNull.Value),
-            new CField("tx_dma", Transport == TransportMode.Dma && TxDma is { } tx && Instance.HasDmaRequests
-                ? Stm32H7Providers.BuildDmaRoute(tx, $"DMA_REQUEST_{Instance.Name}_TX", Instance.TxDmaRequestNumber, TxDmaPriority, Nvic.TxDma)
-                : CNull.Value)
+            new CField("instance", new CIdent(Instance.InstanceMacro + "_BASE", HalHeader, Instance.RegisterBase, CIntKind.UIntPtr))
         ]);
 
     public override ResourceUse BuildCsPinResource(IPin csPin, bool activeLow, SourceRef ownerSource)
@@ -232,21 +206,17 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
         }
 
         int pullKind = activeLow ? 1 : 2;
-        var pinCfg = new CStruct(
-            Stm32H7Providers.Gpio.ConfigType,
-            [
-                new CField("entries", new CArray(Stm32H7Providers.PinEntryType,
-                [
-                    Stm32H7Providers.BuildPinEntry(
-                        cp,
-                        alternate: 0u,
-                        alternateFunction: false,
-                        openDrain: false,
-                        pullKind: pullKind,
-                        speedKind: (int)PinSpeed)
-                ])),
-                new CField("entry_count", new CInt(1, CIntKind.U32))
-            ]);
+        var pinCfg = Stm32H7Providers.BuildGpioConfig(
+        [
+            Stm32H7Providers.BuildPinSpec(
+                cp,
+                alternate: 0u,
+                alternateFunction: false,
+                openDrain: false,
+                pullKind: pullKind,
+                speedKind: (int)PinSpeed,
+                initialHigh: activeLow)
+        ]);
 
         return new ResourceUse(
             Stm32H7Providers.Gpio,
@@ -276,6 +246,26 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
         {
             ctx.Error(ownerSource, "OSCFG_PIN_CONFLICT",
                 $"CS pin '{csPin.Name}' does not belong to chip '{Part.Part}' of SPI bus '{Name}'.");
+        }
+    }
+
+    public void ValidateAgainstClockPlan(Stm32H7ClockPlan plan, ValidationContext ctx)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(ctx);
+
+        uint fwSpiHz = plan.SpiKernelHz(Instance);
+        if (fwSpiHz == 0u)
+        {
+            ctx.Error(Source, "OSCFG_CLOCK_CONFLICT",
+                $"SPI bus '{Name}' ({Instance.Name}) requires a non-zero firmware SPI kernel clock, got 0 Hz.");
+            return;
+        }
+        uint devSpiHz = ClockPlan.HasZeroDivider() ? fwSpiHz : ClockPlan.Plan.SpiKernelHz(Instance);
+        if (devSpiHz != fwSpiHz)
+        {
+            ctx.Error(Source, "OSCFG_CLOCK_CONFLICT",
+                $"SPI bus '{Name}' ({Instance.Name}) expects kernel clock {devSpiHz} Hz, which conflicts with firmware SPI clock {fwSpiHz} Hz compiled from the main board.");
         }
     }
 
@@ -344,33 +334,42 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
         {
             if (!Instance.HasDmaRequests)
             {
-                ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
-                    $"SPI peripheral '{Instance.Name}' on {Part.Part} does not support DMA1/DMA2 requests.");
+                ctx.Error(Source, "OSCFG_DMA_DOMAIN",
+                    $"SPI peripheral '{Instance.Name}' on {Part.Part} does not support DMA requests.");
             }
 
             if (RxDma is null || TxDma is null)
             {
                 ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
-                    $"SPI bus '{Name}' uses TransportMode.Dma and requires both rxDma and txDma streams.");
+                    $"SPI bus '{Name}' uses TransportMode.Dma and requires both rxDma and txDma streams/channels.");
             }
             else
             {
                 if (!ReferenceEquals(RxDma.Controller.Part, Part) || !ReferenceEquals(TxDma.Controller.Part, Part))
                 {
                     ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
-                        $"SPI bus '{Name}' DMA streams must belong to '{Part.Part}'.");
+                        $"SPI bus '{Name}' DMA streams/channels must belong to '{Part.Part}'.");
                 }
-                else if ((RxDma.Controller != Part.DMA1 && RxDma.Controller != Part.DMA2) ||
+                else if (Instance.UsesBdma)
+                {
+                    if (!RxDma.IsBdma || !TxDma.IsBdma)
+                    {
+                        ctx.Error(Source, "OSCFG_DMA_DOMAIN",
+                            $"SPI bus '{Name}' ({Instance.Name}) resides in D3 domain and requires BDMA channels, got '{RxDma.Controller.Name}' / '{TxDma.Controller.Name}'.");
+                    }
+                }
+                else if (RxDma.IsBdma || TxDma.IsBdma ||
+                         (RxDma.Controller != Part.DMA1 && RxDma.Controller != Part.DMA2) ||
                          (TxDma.Controller != Part.DMA1 && TxDma.Controller != Part.DMA2))
                 {
-                    ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
-                        $"SPI bus '{Name}' DMA streams must belong to DMA1 or DMA2.");
+                    ctx.Error(Source, "OSCFG_DMA_DOMAIN",
+                        $"SPI bus '{Name}' ({Instance.Name}) resides in D2 domain and requires DMA1 or DMA2 streams, got '{RxDma.Controller.Name}' / '{TxDma.Controller.Name}'.");
                 }
 
                 if (RxDma == TxDma)
                 {
                     ctx.Error(Source, "OSCFG_DMA_EXHAUSTED",
-                        $"SPI bus '{Name}' RX and TX must use distinct DMA streams.");
+                        $"SPI bus '{Name}' RX and TX must use distinct DMA streams/channels.");
                 }
 
                 CheckNvicPriority(ctx, Nvic.RxDma, $"{Instance.Name} RX DMA IRQ");
@@ -421,7 +420,7 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
         }
     }
 
-    private CStruct BuildSpiPinEntry(ChipPin pin, string signal)
+    private CInt BuildSpiPinSpec(ChipPin pin, string signal)
     {
         uint af = 0u;
         try
@@ -432,7 +431,7 @@ public sealed class Stm32H7SpiNode : SpiBusNodeBase
         {
         }
 
-        return Stm32H7Providers.BuildPinEntry(
+        return Stm32H7Providers.BuildPinSpec(
             pin,
             alternate: af,
             alternateFunction: true,

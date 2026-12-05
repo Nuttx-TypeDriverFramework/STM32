@@ -14,14 +14,15 @@ extern "C" {
 
 typedef struct stm32h7_dma_route_hw_config
 {
-  DMA_TypeDef *controller;
-  DMA_Stream_TypeDef *stream;
-  uint32_t stream_number;
-  uint32_t master_id;
-  uint32_t request;
-  uint32_t priority;
+  uintptr_t controller_base;
+  uintptr_t stream_base;
+  uint32_t  stream_number;
+  uint32_t  master_id;
+  uint32_t  request;
+  uint32_t  priority;
   IRQn_Type irqn;
-  uint8_t irq_priority;
+  uint8_t   irq_priority;
+  bool      is_bdma;
 } stm32h7_dma_route_hw_config;
 
 OS_DMA_PROVIDER_DECLARE(stm32h7_dma, struct stm32h7_dma_route_hw_config);
@@ -44,6 +45,12 @@ os_result stm32h7_dma_start_circular_rx(const os_dma_token *token,
                                         uint32_t length,
                                         stm32h7_dma_listener *listener);
 
+os_result stm32h7_dma_start_circular_rx_u16(const os_dma_token *token,
+                                            uintptr_t periph_addr,
+                                            uintptr_t mem_bus_addr,
+                                            uint32_t count_u16,
+                                            stm32h7_dma_listener *listener);
+
 os_result stm32h7_dma_start_oneshot(const os_dma_token *token,
                                     bool mem_to_periph,
                                     bool mem_inc,
@@ -51,6 +58,14 @@ os_result stm32h7_dma_start_oneshot(const os_dma_token *token,
                                     uintptr_t mem_bus_addr,
                                     uint32_t length,
                                     stm32h7_dma_listener *listener);
+
+os_result stm32h7_dma_start_oneshot_u16(const os_dma_token *token,
+                                        bool mem_to_periph,
+                                        bool mem_inc,
+                                        uintptr_t periph_addr,
+                                        uintptr_t mem_bus_addr,
+                                        uint32_t count_u16,
+                                        stm32h7_dma_listener *listener);
 
 uint32_t stm32h7_dma_stop_sync(const os_dma_token *token,
                                uint32_t total_length);

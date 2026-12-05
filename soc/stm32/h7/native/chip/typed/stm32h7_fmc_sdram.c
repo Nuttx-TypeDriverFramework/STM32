@@ -2,7 +2,6 @@
 #include <nuttx/config.h>
 #include <nuttx/arch.h>
 #include <nuttx/cache.h>
-#include <nuttx/kmalloc.h>
 #include <nuttx/typed/dma.h>
 #include <nuttx/typed/driver.h>
 #include <nuttx/typed/platform.h>
@@ -20,19 +19,18 @@
 #define SDRAM_RES(c)              ((os_result){ (c), OS_DOMAIN_MEMORY, 0u, 0u })
 #define SDRAM_RES_DET(c, det)     ((os_result){ (c), OS_DOMAIN_MEMORY, 0u, (det) })
 
-#define STM32H7_SDRAM_BANK1_BASE  UINT32_C(0xC0000000)
-#define STM32H7_SDRAM_BANK2_BASE  UINT32_C(0xD0000000)
-#define STM32H7_SDRAM_MIN_BYTES   (UINT32_C(1) << 20)   /* 1 MB */
-#define STM32H7_SDRAM_MAX_BYTES   (UINT32_C(256) << 20) /* 256 MB */
-#define STM32H7_SDRAM_MAX_SDCLK   UINT64_C(137500000)   /* 137.5 MHz DS13313 VOS0 */
-#define STM32H7_SDRAM_CMD_TIMEOUT UINT32_C(0xFFFF)
+#define STM32H7_SDRAM_BANK1_BASE     UINT32_C(0xC0000000)
+#define STM32H7_SDRAM_BANK2_BASE     UINT32_C(0xD0000000)
+#define STM32H7_SDRAM_MIN_BYTES      (UINT32_C(1) << 20)   /* 1 MB */
+#define STM32H7_SDRAM_MAX_BYTES      (UINT32_C(256) << 20) /* 256 MB */
+#define STM32H7_SDRAM_MAX_SDCLK      UINT64_C(137500000)   /* 137.5 MHz DS13313 VOS0 */
+#define STM32H7_SDRAM_CMD_TIMEOUT    UINT32_C(0xFFFF)
 
 /* JEDEC Mode Register: Burst Length=1, Sequential, Write Burst=Single (0x0200) */
 #define STM32H7_SDRAM_MRD_SINGLE_WRITE UINT32_C(0x0200)
 
 static SDRAM_HandleTypeDef g_sdram_handles[2];
 static uint8_t g_sdram_bank_mask;
-static uint8_t g_sdram_heap_regions_added;
 static uint8_t g_shared_sd_clock_divider;
 static uint8_t g_shared_read_pipe_delay;
 static bool    g_shared_read_burst;
@@ -158,14 +156,6 @@ static os_result validate_hw_config(const struct stm32h7_fmc_sdram_hw_config *cf
   if ((g_sdram_bank_mask & bank_bit) != 0u)
     {
       return SDRAM_RES_DET(OS_ALREADY_EXISTS, cfg->bank);
-    }
-
-  if (cfg->write_protection && cfg->add_to_heap)
-    {
-      syslog(LOG_ERR,
-             "stm32h7_fmc_sdram: bank%u write_protection cannot be combined with add_to_heap\n",
-             (unsigned int)cfg->bank);
-      return SDRAM_RES_DET(OS_CONFIG_CONFLICT, 5u);
     }
 
   if (cfg->bus_width != 8u && cfg->bus_width != 16u && cfg->bus_width != 32u)
@@ -425,55 +415,6 @@ static bool stm32h7_fmc_sdram_smoke_test(uint32_t base,
   return true;
 }
 
-static os_result stm32h7_enable_io_compensation(void)
-{
-  uint32_t tries;
-
-  /* RM0468 §12.3.7: Enable SYSCFG clock first so CCCSR read is valid */
-  __HAL_RCC_SYSCFG_CLK_ENABLE();
-  __DSB();
-
-  if ((SYSCFG->CCCSR & SYSCFG_CCCSR_READY) != 0u)
-    {
-      return OS_RESULT_OK;
-    }
-
-  /* CSI clock is required by the STM32H7 I/O compensation cell */
-  __HAL_RCC_CSI_ENABLE();
-  for (tries = 0u; tries < 2000u; tries++)
-    {
-      if (__HAL_RCC_GET_FLAG(RCC_FLAG_CSIRDY) != 0u)
-        {
-          break;
-        }
-
-      up_udelay(10u);
-    }
-
-  if (__HAL_RCC_GET_FLAG(RCC_FLAG_CSIRDY) == 0u)
-    {
-      syslog(LOG_WARNING,
-             "stm32h7_fmc_sdram: CSI clock ready timeout for I/O compensation\n");
-      return SDRAM_RES_DET(OS_TIMEOUT, 28u);
-    }
-
-  /* Enable standard I/O compensation cell only (NEVER set HSLV at 3.3V) */
-  HAL_EnableCompensationCell();
-  for (tries = 0u; tries < 2000u; tries++)
-    {
-      if ((SYSCFG->CCCSR & SYSCFG_CCCSR_READY) != 0u)
-        {
-          return OS_RESULT_OK;
-        }
-
-      up_udelay(10u);
-    }
-
-  syslog(LOG_WARNING,
-         "stm32h7_fmc_sdram: SYSCFG I/O compensation cell ready timeout\n");
-  return SDRAM_RES_DET(OS_TIMEOUT, 29u);
-}
-
 static void stm32h7_fmc_sdram_rollback(SDRAM_HandleTypeDef *hsdram,
                                        uint8_t region,
                                        uint32_t base,
@@ -494,7 +435,9 @@ static void stm32h7_fmc_sdram_rollback(SDRAM_HandleTypeDef *hsdram,
     }
 
   stm32h7_mpu_disable_region(region);
-  (void)stm32h7_memory_refresh_live_policy();
+  (void)stm32h7_memory_refresh_window((uintptr_t)base,
+                                      (size_t)size_bytes,
+                                      (uint8_t)OS_MEMORY_ACCESS_NONE);
   if (g_sdram_bank_mask == 0u && hsdram != NULL)
     {
       (void)HAL_SDRAM_DeInit(hsdram);
@@ -597,8 +540,14 @@ static os_result stm32h7_fmc_sdram_probe(
   timing.RPDelay = eff_rp_delay;
   timing.RCDDelay = cfg->rcd_delay;
 
-  /* Enable SYSCFG I/O compensation cell for high-speed FMC SDRAM pins */
-  OS_TRY(stm32h7_enable_io_compensation());
+  /* Enable shared SYSCFG I/O compensation cell for high-speed FMC SDRAM pins */
+  stm32h7_enable_io_compensation();
+  if ((SYSCFG->CCCSR & SYSCFG_CCCSR_READY) == 0u)
+    {
+      syslog(LOG_WARNING,
+             "stm32h7_fmc_sdram: SYSCFG I/O compensation cell ready timeout\n");
+      return SDRAM_RES_DET(OS_TIMEOUT, 29u);
+    }
 
   if (HAL_SDRAM_Init(hsdram, &timing) != HAL_OK)
     {
@@ -680,7 +629,13 @@ static os_result stm32h7_fmc_sdram_probe(
       return res;
     }
 
-  res = stm32h7_memory_refresh_live_policy();
+  {
+    uint8_t rw_access = (uint8_t)(OS_MEMORY_ACCESS_RW |
+                                  (cfg->allow_execute ? OS_MEMORY_ACCESS_EXECUTE : 0u));
+    res = stm32h7_memory_refresh_window((uintptr_t)cfg->cpu_base,
+                                        (size_t)cfg->size_bytes,
+                                        rw_access);
+  }
   if (res.code != OS_OK)
     {
       stm32h7_fmc_sdram_rollback(hsdram, region, cfg->cpu_base,
@@ -692,7 +647,7 @@ static os_result stm32h7_fmc_sdram_probe(
       return res;
     }
 
-  /* Fast boot smoke test before optionally exposing SDRAM to the NuttX heap */
+  /* Fast boot smoke test verifying physical SDRAM bus, refresh, and MPU */
   if (!stm32h7_fmc_sdram_smoke_test(cfg->cpu_base,
                                     cfg->size_bytes,
                                     cfg->bank,
@@ -729,7 +684,13 @@ static os_result stm32h7_fmc_sdram_probe(
           return res;
         }
 
-      res = stm32h7_memory_refresh_live_policy();
+      {
+        uint8_t ro_access = (uint8_t)(OS_MEMORY_ACCESS_READ |
+                                      (cfg->allow_execute ? OS_MEMORY_ACCESS_EXECUTE : 0u));
+        res = stm32h7_memory_refresh_window((uintptr_t)cfg->cpu_base,
+                                            (size_t)cfg->size_bytes,
+                                            ro_access);
+      }
       if (res.code != OS_OK)
         {
           stm32h7_fmc_sdram_rollback(hsdram, region, cfg->cpu_base,
@@ -737,35 +698,6 @@ static os_result stm32h7_fmc_sdram_probe(
                                      (os_cache_policy)cfg->cache_policy, true);
           return res;
         }
-    }
-
-  if (cfg->add_to_heap)
-    {
-#if defined(__NuttX__) && defined(CONFIG_MM_REGIONS) && (CONFIG_MM_REGIONS > 1)
-      if (1u + (uint32_t)g_sdram_heap_regions_added >= (uint32_t)CONFIG_MM_REGIONS)
-        {
-          stm32h7_fmc_sdram_rollback(hsdram, region, cfg->cpu_base,
-                                     cfg->size_bytes,
-                                     (os_cache_policy)cfg->cache_policy, true);
-          syslog(LOG_ERR,
-                 "stm32h7_fmc_sdram: bank%u CONFIG_MM_REGIONS=%d exhausted (%u already added)\n",
-                 (unsigned int)cfg->bank,
-                 (int)CONFIG_MM_REGIONS,
-                 (unsigned int)g_sdram_heap_regions_added);
-          return SDRAM_RES_DET(OS_CONFIG_CONFLICT, 39u);
-        }
-
-      kmm_addregion((void *)(uintptr_t)cfg->cpu_base, (size_t)cfg->size_bytes);
-      g_sdram_heap_regions_added++;
-#else
-      stm32h7_fmc_sdram_rollback(hsdram, region, cfg->cpu_base,
-                                 cfg->size_bytes,
-                                 (os_cache_policy)cfg->cache_policy, true);
-      syslog(LOG_ERR,
-             "stm32h7_fmc_sdram: bank%u add_to_heap requires CONFIG_MM_REGIONS > 1\n",
-             (unsigned int)cfg->bank);
-      return SDRAM_RES_DET(OS_CONFIG_CONFLICT, 38u);
-#endif
     }
 
   if (g_sdram_bank_mask == 0u)
@@ -781,14 +713,13 @@ static os_result stm32h7_fmc_sdram_probe(
   g_sdram_bank_mask |= bank_bit;
 
   syslog(LOG_INFO,
-         "stm32h7_fmc_sdram: bank%u ready base=0x%08lx size=%luMB sdclk=%lu.%luMHz cache=%s heap=%s\n",
+         "stm32h7_fmc_sdram: bank%u ready base=0x%08lx size=%luMB sdclk=%lu.%luMHz cache=%s\n",
          (unsigned int)cfg->bank,
          (unsigned long)cfg->cpu_base,
          (unsigned long)(cfg->size_bytes >> 20),
          (unsigned long)(sdclk_hz / UINT64_C(1000000)),
          (unsigned long)((sdclk_hz % UINT64_C(1000000)) / UINT64_C(100000)),
-         cache_policy_name(cfg->cache_policy),
-         cfg->add_to_heap ? "yes" : "no");
+         cache_policy_name(cfg->cache_policy));
 
   return OS_RESULT_OK;
 }

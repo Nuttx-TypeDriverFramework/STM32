@@ -2583,10 +2583,14 @@ HAL_StatusTypeDef HAL_OSPIM_Config(OSPI_HandleTypeDef *hospi, OSPIM_CfgTypeDef *
     }
 
     /********************* Deactivation of other instance *********************/
-    if ((cfg->ClkPort == IOM_cfg[other_instance].ClkPort) || (cfg->NCSPort == IOM_cfg[other_instance].NCSPort) ||
-        ((cfg->DQSPort == IOM_cfg[other_instance].DQSPort) && (cfg->DQSPort != 0U)) ||
-        (cfg->IOLowPort == IOM_cfg[other_instance].IOLowPort) ||
-        (cfg->IOHighPort == IOM_cfg[other_instance].IOHighPort))
+    /* Guard against false-positive collision when both Quad-SPI instances leave
+     * IOHighPort (or IOLowPort) as HAL_OSPIM_IOPORT_NONE (ST HAL dual-OSPI fix).
+     */
+    if (((cfg->ClkPort != 0U) && (cfg->ClkPort == IOM_cfg[other_instance].ClkPort)) ||
+        ((cfg->NCSPort != 0U) && (cfg->NCSPort == IOM_cfg[other_instance].NCSPort)) ||
+        ((cfg->DQSPort != 0U) && (cfg->DQSPort == IOM_cfg[other_instance].DQSPort)) ||
+        ((cfg->IOLowPort != HAL_OSPIM_IOPORT_NONE) && (cfg->IOLowPort == IOM_cfg[other_instance].IOLowPort)) ||
+        ((cfg->IOHighPort != HAL_OSPIM_IOPORT_NONE) && (cfg->IOHighPort == IOM_cfg[other_instance].IOHighPort)))
     {
       if ((cfg->ClkPort   == IOM_cfg[other_instance].ClkPort)   &&
           (cfg->DQSPort    == IOM_cfg[other_instance].DQSPort)  &&
@@ -2598,12 +2602,18 @@ HAL_StatusTypeDef HAL_OSPIM_Config(OSPI_HandleTypeDef *hospi, OSPIM_CfgTypeDef *
       }
       else
       {
-        CLEAR_BIT(OCTOSPIM->PCR[(IOM_cfg[other_instance].ClkPort - 1U)], OCTOSPIM_PCR_CLKEN);
+        if (IOM_cfg[other_instance].ClkPort != 0U)
+        {
+          CLEAR_BIT(OCTOSPIM->PCR[(IOM_cfg[other_instance].ClkPort - 1U)], OCTOSPIM_PCR_CLKEN);
+        }
         if (IOM_cfg[other_instance].DQSPort != 0U)
         {
           CLEAR_BIT(OCTOSPIM->PCR[(IOM_cfg[other_instance].DQSPort - 1U)], OCTOSPIM_PCR_DQSEN);
         }
-        CLEAR_BIT(OCTOSPIM->PCR[(IOM_cfg[other_instance].NCSPort - 1U)], OCTOSPIM_PCR_NCSEN);
+        if (IOM_cfg[other_instance].NCSPort != 0U)
+        {
+          CLEAR_BIT(OCTOSPIM->PCR[(IOM_cfg[other_instance].NCSPort - 1U)], OCTOSPIM_PCR_NCSEN);
+        }
         if (IOM_cfg[other_instance].IOLowPort != HAL_OSPIM_IOPORT_NONE)
         {
           CLEAR_BIT(OCTOSPIM->PCR[((IOM_cfg[other_instance].IOLowPort - 1U)& OSPI_IOM_PORT_MASK)],

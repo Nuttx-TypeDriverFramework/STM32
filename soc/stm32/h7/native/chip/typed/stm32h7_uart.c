@@ -22,7 +22,6 @@
 #include <stm32h7_cmsis.h>
 #include <stm32h7xx_ll_usart.h>
 
-#define STM32H7_MAX_UART_PORTS 11u
 #define STM32H7_RX_IRQ_BATCH   32u
 #define UART_RES(c)            ((os_result){ (c), OS_DOMAIN_UART, 0u, 0u })
 
@@ -49,6 +48,8 @@ typedef struct stm32h7_uart_port
   uint8_t                                  data_bits;
   bool                                     active_rx_dma;
   bool                                     active_tx_dma;
+  bool                                     has_rx_dma;
+  bool                                     has_tx_dma;
   bool                                     tx_is_last_chunk;
   bool                                     tx_dma_done;
   bool                                     configured;
@@ -57,7 +58,10 @@ typedef struct stm32h7_uart_port
   bool                                     in_use;
 } stm32h7_uart_port;
 
-static stm32h7_uart_port g_uart_ports[STM32H7_MAX_UART_PORTS];
+_Static_assert(sizeof(stm32h7_uart_port) <= sizeof(stm32h7_uart_priv_storage),
+               "stm32h7_uart_priv_storage too small");
+_Static_assert(_Alignof(stm32h7_uart_port) <= _Alignof(stm32h7_uart_priv_storage),
+               "stm32h7_uart_priv_storage alignment insufficient");
 
 static inline bool deadline_expired(os_deadline deadline)
 {
@@ -339,6 +343,54 @@ static void on_uart_irq(os_irq_listener *irq_self)
     }
 }
 
+static const struct stm32h7_irq_config *uart_find_irq_config(
+    const os_device_desc *dev)
+{
+  uint32_t i;
+
+  if (dev == NULL || dev->resources == NULL)
+    {
+      return NULL;
+    }
+
+  for (i = 0u; i < dev->resource_count; i++)
+    {
+      if (dev->resources[i].kind == OS_RESOURCE_IRQ &&
+          dev->resources[i].config != NULL &&
+          dev->resources[i].config_size >= sizeof(struct stm32h7_irq_config))
+        {
+          return (const struct stm32h7_irq_config *)(uintptr_t)
+              dev->resources[i].config;
+        }
+    }
+
+  return NULL;
+}
+
+#ifdef CONFIG_OS_DMA
+static uint32_t uart_count_dma_resources(const os_device_desc *dev)
+{
+  uint32_t count = 0u;
+  uint32_t i;
+
+  if (dev == NULL || dev->resources == NULL)
+    {
+      return 0u;
+    }
+
+  for (i = 0u; i < dev->resource_count; i++)
+    {
+      if (dev->resources[i].kind == OS_RESOURCE_DMA &&
+          dev->resources[i].config != NULL)
+        {
+          count++;
+        }
+    }
+
+  return count;
+}
+#endif
+
 static void uart_get_rcc_bus(const stm32h7_uart_port *port,
                              uint8_t *out_bus_group,
                              uint32_t *out_bus_periph)
@@ -379,6 +431,7 @@ static os_result uart_configure(os_uart_backend *hw,
       (port->dev != NULL) ?
       (const os_uart_family_config_t *)(uintptr_t)port->dev->family_config :
       NULL;
+  uint64_t ker_hz64 = 0u;
   uint32_t ker_hz;
   uint32_t div;
   uint32_t real_baud;
@@ -401,8 +454,13 @@ static os_result uart_configure(os_uart_backend *hw,
       return UART_RES(OS_UNSUPPORTED);
     }
 
-  ker_hz = stm32h7_periph_clock_hz(port->hw_cfg->hal_periph_clk);
-  if (ker_hz == 0u || line->baudrate == 0u ||
+  if (os_device_clock_rate_hz(port->dev, 0u, &ker_hz64).code != OS_OK ||
+      ker_hz64 == 0u || ker_hz64 > UINT32_MAX)
+    {
+      return UART_RES(OS_UNSUPPORTED);
+    }
+  ker_hz = (uint32_t)ker_hz64;
+  if (line->baudrate == 0u ||
       UINT64_C(16) * line->baudrate > ker_hz ||
       UINT64_C(65535) * line->baudrate < ker_hz)
     {
@@ -674,7 +732,7 @@ static os_result uart_rx_start_dma(os_uart_backend *hw,
       return UART_RES(port->configured ? OS_BUSY : OS_INVALID_CONTEXT);
     }
 
-  if (port->hw_cfg->rx_dma == NULL)
+  if (!port->has_rx_dma)
     {
       spin_unlock_irqrestore(&port->lock, flags);
       return UART_RES(OS_UNSUPPORTED);
@@ -925,13 +983,13 @@ static os_result uart_tx_dma(os_uart_backend *hw,
       return UART_RES(port->configured ? OS_BUSY : OS_INVALID_CONTEXT);
     }
 
-  if (port->hw_cfg->tx_dma == NULL)
+  if (!port->has_tx_dma)
     {
       spin_unlock_irqrestore(&port->lock, flags);
       return UART_RES(OS_UNSUPPORTED);
     }
 
-  tx_dma_idx = port->hw_cfg->rx_dma != NULL ? 1u : 0u;
+  tx_dma_idx = port->has_rx_dma ? 1u : 0u;
   rc = os_device_dma_token(port->dev, tx_dma_idx, &port->tx_dma_tok);
   if (rc.code != OS_OK)
     {
@@ -1073,17 +1131,29 @@ static os_result stm32h7_uart_probe(
     const struct stm32h7_uart_driver_config *hw_cfg)
 {
   const os_uart_family_config_t *fam_cfg;
-  stm32h7_uart_port *port = NULL;
+  stm32h7_uart_port *port;
   os_uart_port *fport;
+  uint64_t ker_hz64 = 0u;
+  bool want_rx_dma = false;
+  bool want_tx_dma = false;
   bool needs_irq;
   bool irq_attached = false;
   os_result rc;
-  uint32_t i;
 
-  if (dev == NULL || hw_cfg == NULL ||
-      hw_cfg->instance == NULL || hw_cfg->hal_periph_clk == 0u)
+  if (dev == NULL || hw_cfg == NULL || hw_cfg->instance == NULL)
     {
       return UART_RES(OS_INVALID_ARGUMENT);
+    }
+
+  if (os_device_clock_rate_hz(dev, 0u, &ker_hz64).code != OS_OK ||
+      ker_hz64 == 0u)
+    {
+      return UART_RES(OS_INVALID_ARGUMENT);
+    }
+
+  if (dev->drv_priv == 0u)
+    {
+      return UART_RES(OS_UNAVAILABLE);
     }
 
   fam_cfg = (const os_uart_family_config_t *)(uintptr_t)dev->family_config;
@@ -1092,43 +1162,26 @@ static os_result stm32h7_uart_probe(
       return UART_RES(OS_CONFIG_CONFLICT);
     }
 
+  want_rx_dma = (fam_cfg->rx_mode != OS_UART_RX_DISABLED &&
+                 fam_cfg->dma.rx_mode == OS_TRANSPORT_DMA);
+  want_tx_dma = (fam_cfg->dma.tx_mode == OS_TRANSPORT_DMA);
+
 #ifdef CONFIG_OS_DMA
-  if ((fam_cfg->dma.tx_mode == OS_TRANSPORT_DMA && hw_cfg->tx_dma == NULL) ||
-      (fam_cfg->rx_mode != OS_UART_RX_DISABLED &&
-       fam_cfg->dma.rx_mode == OS_TRANSPORT_DMA &&
-       hw_cfg->rx_dma == NULL))
-    {
-      return UART_RES(OS_CONFIG_CONFLICT);
-    }
+  {
+    uint32_t needed_dma = (want_rx_dma ? 1u : 0u) + (want_tx_dma ? 1u : 0u);
+    if (uart_count_dma_resources(dev) < needed_dma)
+      {
+        return UART_RES(OS_CONFIG_CONFLICT);
+      }
+  }
 #else
-  if (fam_cfg->dma.tx_mode == OS_TRANSPORT_DMA ||
-      (fam_cfg->rx_mode != OS_UART_RX_DISABLED &&
-       fam_cfg->dma.rx_mode == OS_TRANSPORT_DMA))
+  if (want_tx_dma || want_rx_dma)
     {
       return UART_RES(OS_UNSUPPORTED);
     }
 #endif
 
-  for (i = 0u; i < STM32H7_MAX_UART_PORTS; i++)
-    {
-      if (g_uart_ports[i].in_use &&
-          g_uart_ports[i].hw_cfg != NULL &&
-          g_uart_ports[i].hw_cfg->instance == hw_cfg->instance)
-        {
-          port = &g_uart_ports[i];
-          break;
-        }
-      if (!g_uart_ports[i].in_use && port == NULL)
-        {
-          port = &g_uart_ports[i];
-        }
-    }
-
-  if (port == NULL)
-    {
-      return UART_RES(OS_NO_MEMORY);
-    }
-
+  port = (stm32h7_uart_port *)dev->drv_priv;
   memset(port, 0, sizeof(*port));
   port->lock                = SP_UNLOCKED;
   port->backend.ops         = &g_stm32h7_uart_ops;
@@ -1137,6 +1190,8 @@ static os_result stm32h7_uart_probe(
   port->rx_dma_listener.on_dma_event = on_rx_dma_event;
   port->tx_dma_listener.on_dma_event = on_tx_dma_event;
 #endif
+  port->has_rx_dma          = want_rx_dma;
+  port->has_tx_dma          = want_tx_dma;
   port->dev                 = dev;
   port->hw_cfg              = hw_cfg;
   port->hal.Instance        = hw_cfg->instance;
@@ -1166,7 +1221,11 @@ static os_result stm32h7_uart_probe(
       /* H9: Roll back attached NVIC handler if family registration fails */
       if (irq_attached)
         {
-          stm32h7_irq_detach(hw_cfg->irqn);
+          const struct stm32h7_irq_config *irq_cfg = uart_find_irq_config(dev);
+          if (irq_cfg != NULL)
+            {
+              stm32h7_irq_detach(irq_cfg->irqn);
+            }
         }
       memset(port, 0, sizeof(*port));
       return UART_RES(OS_CONFIG_CONFLICT);
@@ -1177,6 +1236,7 @@ static os_result stm32h7_uart_probe(
   return OS_RESULT_OK;
 }
 
-OS_DRIVER(stm32h7_uart_driver,
-          struct stm32h7_uart_driver_config,
-          stm32h7_uart_probe);
+OS_DRIVER_WITH_PRIV(stm32h7_uart_driver,
+                    struct stm32h7_uart_driver_config,
+                    stm32h7_uart_priv_storage,
+                    stm32h7_uart_probe);

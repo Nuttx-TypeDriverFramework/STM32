@@ -14,7 +14,7 @@ extern "C" {
 
 struct stm32h7_usb_device_hw_config
 {
-  USB_OTG_GlobalTypeDef *instance;            /* USB1_OTG_HS_PERIPH_BASE (0x40040000) */
+  USB_OTG_GlobalTypeDef *instance;            /* USB1_OTG_HS_PERIPH_BASE / USB2_OTG_FS_PERIPH_BASE */
   const uint16_t        *tx_fifo_words;       /* OS_DTB_FIELD_ARRAY (1..9 words) */
   uint32_t               tx_fifo_count;       /* 1..9 */
   uint16_t               rx_fifo_words;
@@ -24,6 +24,11 @@ struct stm32h7_usb_device_hw_config
   bool                   vbus_sensing_enable;
   bool                   dma_enable;
 };
+
+typedef struct stm32h7_usb_device_priv_storage
+{
+  _Alignas(32) uint8_t opaque[736];
+} stm32h7_usb_device_priv_storage;
 
 OS_DRIVER_DECLARE(stm32h7_usb_device_driver, struct stm32h7_usb_device_hw_config);
 

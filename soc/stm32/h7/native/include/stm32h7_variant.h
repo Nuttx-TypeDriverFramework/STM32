@@ -86,6 +86,46 @@ typedef enum stm32h7_fmc_clock_source
   STM32H7_FMC_CLK_CLKP   = 3u
 } stm32h7_fmc_clock_source;
 
+typedef enum stm32h7_ospi_clock_source
+{
+  STM32H7_OSPI_CLK_D1HCLK = 0u,
+  STM32H7_OSPI_CLK_PLL1Q  = 1u,
+  STM32H7_OSPI_CLK_PLL2R  = 2u,
+  STM32H7_OSPI_CLK_CLKP   = 3u
+} stm32h7_ospi_clock_source;
+
+typedef enum stm32h7_i2c1235_clock_source
+{
+  STM32H7_I2C1235_CLK_D2PCLK1 = 0u,
+  STM32H7_I2C1235_CLK_PLL3R   = 1u,
+  STM32H7_I2C1235_CLK_HSI     = 2u,
+  STM32H7_I2C1235_CLK_CSI     = 3u
+} stm32h7_i2c1235_clock_source;
+
+typedef enum stm32h7_i2c4_clock_source
+{
+  STM32H7_I2C4_CLK_D3PCLK1 = 0u,
+  STM32H7_I2C4_CLK_PLL3R   = 1u,
+  STM32H7_I2C4_CLK_HSI     = 2u,
+  STM32H7_I2C4_CLK_CSI     = 3u
+} stm32h7_i2c4_clock_source;
+
+typedef enum stm32h7_adc_clock_source
+{
+  STM32H7_ADC_CLK_NONE  = 0u,
+  STM32H7_ADC_CLK_PLL2P = 1u,
+  STM32H7_ADC_CLK_PLL3R = 2u,
+  STM32H7_ADC_CLK_CLKP  = 3u
+} stm32h7_adc_clock_source;
+
+typedef enum stm32h7_fdcan_clock_source
+{
+  STM32H7_FDCAN_CLK_NONE  = 0u,
+  STM32H7_FDCAN_CLK_HSE   = 1u,
+  STM32H7_FDCAN_CLK_PLL1Q = 2u,
+  STM32H7_FDCAN_CLK_PLL2Q = 3u
+} stm32h7_fdcan_clock_source;
+
 typedef struct stm32h7_clock_config_t
 {
   uint32_t hse_hz;
@@ -103,6 +143,8 @@ typedef struct stm32h7_clock_config_t
   uint32_t pll1_q;
   uint32_t pll2_m;
   uint32_t pll2_n;
+  uint32_t pll2_p;
+  uint32_t pll2_q;
   uint32_t pll2_r;
   uint32_t pll3_m;
   uint32_t pll3_n;
@@ -114,6 +156,11 @@ typedef struct stm32h7_clock_config_t
   uint32_t sdmmc_source;
   uint32_t usb_source;
   uint32_t fmc_source;
+  uint32_t ospi_source;
+  uint32_t i2c1235_source;
+  uint32_t i2c4_source;
+  uint32_t adc_source;
+  uint32_t fdcan_source;
   uint32_t vos_scale;
   uint32_t mux_flags;
   bool     usb_crs_sync;
@@ -127,6 +174,9 @@ bool stm32h7_ll_bus_clock_control(uint8_t bus_group,
                                   bool pulse_reset);
 
 uint32_t stm32h7_periph_clock_hz(uint64_t hal_periph_clk);
+uint32_t stm32h7_tim_clock_hz(uint8_t apb_bus);
+uint32_t stm32h7_adc_clock_hz(void);
+uint32_t stm32h7_fdcan_clock_hz(void);
 
 /* Sub-series silicon hooks (chip/stm32h7<line>/) */
 
@@ -137,7 +187,10 @@ os_result stm32h7_variant_silicon_identify(uint32_t *out_dev_id,
                                            uint16_t *out_rev_id);
 
 os_result stm32h7_memory_initialize(const os_platform_boot_desc *boot_desc);
-os_result stm32h7_memory_refresh_live_policy(void);
+os_result stm32h7_memory_refresh_window(uintptr_t cpu_base,
+                                        size_t size,
+                                        uint8_t desired_access);
+void stm32h7_enable_io_compensation(void);
 
 os_result stm32h7_mpu_config_external_ram(uint8_t region_number,
                                           uint32_t base_addr,
@@ -145,6 +198,13 @@ os_result stm32h7_mpu_config_external_ram(uint8_t region_number,
                                           os_cache_policy cache_policy,
                                           bool allow_execute,
                                           bool read_only);
+os_result stm32h7_mpu_validate_external_flash(uint8_t region_number,
+                                              uint32_t base_addr,
+                                              uint32_t size_bytes);
+os_result stm32h7_mpu_config_external_flash(uint8_t region_number,
+                                            uint32_t base_addr,
+                                            uint32_t size_bytes,
+                                            bool allow_execute);
 void stm32h7_mpu_disable_region(uint8_t region_number);
 
 #ifdef __cplusplus

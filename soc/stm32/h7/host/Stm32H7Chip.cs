@@ -38,6 +38,8 @@ public sealed partial class PartSelection : IChip, INuttXChipSymbols
     private const ulong D3SramMastersMask = BdmaMask | MdmaMask;
 
     public static ulong FmcMastersMask => AxiSramMastersMask;
+    public static ulong SdramHeapMastersMask =>
+        Dma1Mask | Dma2Mask | MdmaMask | Sdmmc1IdmaMask | Sdmmc2IdmaMask | Usb1OtgHsDmaMask;
 
     private IReadOnlyDictionary<string, string>? identity;
     private IReadOnlyList<MemoryWindow>? memoryWindows;
@@ -52,12 +54,21 @@ public sealed partial class PartSelection : IChip, INuttXChipSymbols
         new("ITCM",     0x00000000UL, 0x00000000UL, 64UL * 1024UL,              CpuOnlyMask,        MemoryAccess.ReadWriteExecute, CachePolicy.None,         0u),
         new("DTCM",     0x20000000UL, 0x20000000UL, 128UL * 1024UL,             CpuOnlyMask,        MemoryAccess.ReadWrite,        CachePolicy.None,         0u),
         new("AXI_SRAM", AxiSramBase,  AxiSramBase,  AxiSramBytes,               AxiSramMastersMask, MemoryAccess.ReadWrite,        CachePolicy.WriteBack,    CacheLineBytes),
-        new("D2_SRAM1", 0x30000000UL, 0x30000000UL, 16UL * 1024UL,              D2SramMastersMask,  MemoryAccess.ReadWrite,        CachePolicy.WriteBack,    CacheLineBytes),
-        new("D2_SRAM2", 0x30004000UL, 0x30004000UL, 16UL * 1024UL,              D2SramMastersMask,  MemoryAccess.ReadWrite,        CachePolicy.WriteBack,    CacheLineBytes),
+        new("D2_SRAM",  0x30000000UL, 0x30000000UL, 32UL * 1024UL,              D2SramMastersMask,  MemoryAccess.ReadWrite,        CachePolicy.WriteBack,    CacheLineBytes),
         new("D3_SRAM4", 0x38000000UL, 0x38000000UL, 16UL * 1024UL,              D3SramMastersMask,  MemoryAccess.ReadWrite,        CachePolicy.WriteBack,    CacheLineBytes),
     ];
 
     public IReadOnlyList<IProviderNode> Providers => Stm32H7Providers.All;
+
+    public IReadOnlyList<DmaRegionBudget> PlatformDmaBudgets { get; } =
+    [
+        new(BdmaMasterId, 2048u, 32u, "BDMA dynamic bounce reserve")
+    ];
+
+    public void CompileBoardDevices(IPlatform platform, ValidationContext ctx)
+    {
+        Stm32H7FdcanNode.CompileSharedMessageRam(platform, ctx);
+    }
 
     public IReadOnlyList<CObjectDecl> BuildFirmwareObjects(
         IPlatform mainPlatform,

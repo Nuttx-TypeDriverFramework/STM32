@@ -6,12 +6,23 @@ internal sealed class Stm32H7DriversMenu : Menu
 {
     public Config<bool> Stm32h7Uart { get; private set; } = null!;
     public Config<bool> Stm32h7Spi { get; private set; } = null!;
+    public Config<bool> Stm32h7I2c { get; private set; } = null!;
     public Config<bool> Stm32h7Sdmmc { get; private set; } = null!;
     public Config<bool> Stm32h7UsbDevice { get; private set; } = null!;
     public Config<bool> Stm32h7FmcSdram { get; private set; } = null!;
+    public Config<bool> Stm32h7GpioDriver { get; private set; } = null!;
+    public Config<bool> Stm32h7Tim { get; private set; } = null!;
+    public Config<bool> Stm32h7Pwm { get; private set; } = null!;
+    public Config<bool> Stm32h7Adc { get; private set; } = null!;
+    public Config<bool> Stm32h7AdcCh { get; private set; } = null!;
+    public Config<bool> Stm32h7AdcStream { get; private set; } = null!;
+    public Config<bool> Stm32h7Fdcan { get; private set; } = null!;
+    public Config<bool> Stm32h7Eth { get; private set; } = null!;
+    public Config<bool> Stm32h7OspiFlash { get; private set; } = null!;
     public Config<bool> Stm32h7UartDebug { get; private set; } = null!;
     public Config<bool> Stm32h7SpiDebug { get; private set; } = null!;
     public Config<bool> Stm32h7SdmmcDebug { get; private set; } = null!;
+    public Config<bool> Stm32h7EthDebug { get; private set; } = null!;
 
     internal Stm32H7DriversMenu()
     {
@@ -23,6 +34,9 @@ internal sealed class Stm32H7DriversMenu : Menu
             Stm32h7Spi = this.Config<bool>("STM32H7_SPI")
                 .Default(false);
 
+            Stm32h7I2c = this.Config<bool>("STM32H7_I2C")
+                .Default(false);
+
             Stm32h7Sdmmc = this.Config<bool>("STM32H7_SDMMC")
                 .Default(false);
 
@@ -30,6 +44,33 @@ internal sealed class Stm32H7DriversMenu : Menu
                 .Default(false);
 
             Stm32h7FmcSdram = this.Config<bool>("STM32H7_FMC_SDRAM")
+                .Default(false);
+
+            Stm32h7GpioDriver = this.Config<bool>("STM32H7_GPIO_DRIVER")
+                .Default(false);
+
+            Stm32h7Tim = this.Config<bool>("STM32H7_TIM")
+                .Default(false);
+
+            Stm32h7Pwm = this.Config<bool>("STM32H7_PWM")
+                .Default(false);
+
+            Stm32h7Adc = this.Config<bool>("STM32H7_ADC")
+                .Default(false);
+
+            Stm32h7AdcCh = this.Config<bool>("STM32H7_ADC_CH")
+                .Default(false);
+
+            Stm32h7AdcStream = this.Config<bool>("STM32H7_ADC_STREAM")
+                .Default(false);
+
+            Stm32h7Fdcan = this.Config<bool>("STM32H7_FDCAN")
+                .Default(false);
+
+            Stm32h7Eth = this.Config<bool>("STM32H7_ETH")
+                .Default(false);
+
+            Stm32h7OspiFlash = this.Config<bool>("STM32H7_OSPI_FLASH")
                 .Default(false);
 
             if (Stm32h7Uart.Value)
@@ -54,6 +95,14 @@ internal sealed class Stm32H7DriversMenu : Menu
                     .Prompt("STM32H7 typed SDMMC diagnostic counters")
                     .Default(false)
                     .Help("Optional software tuning flag visible only when STM32H7_SDMMC is included by board.cs.");
+            }
+
+            if (Stm32h7Eth.Value)
+            {
+                Stm32h7EthDebug = this.Config<bool>("STM32H7_ETH_DEBUG")
+                    .Prompt("STM32H7 typed ETH diagnostic counters")
+                    .Default(false)
+                    .Help("Optional software tuning flag visible only when STM32H7_ETH is included by board.cs.");
             }
         }
     }

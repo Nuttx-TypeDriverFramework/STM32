@@ -118,12 +118,13 @@ static void hal_reanchor_clock_hz(uint32_t core_hz)
 }
 
 /* ST AN4838 Cortex-M7 MPU table configured before enabling L1 I/D-Cache:
- * Region 0 guards 0x00000000..0xDFFFFFFF (including uninitialized 0x90000000
- * OCTOSPI1, 0xC0000000/0xD0000000 FMC SDRAM, and unmapped AXI holes) as No-Access / XN=1
- * to block speculative cache linefills; SubRegion 7 (0xE0000000..0xFFFFFFFF
- * PPB/System) uses MPU_PRIVILEGED_DEFAULT. Higher regions enable valid on-chip
- * memories with S=0 (Not-Shareable) so Cortex-M7 L1 D-Cache operates in true
- * WT (Flash) and WBWA (AXI/D2/D3 SRAMs), matching stm32h7_cache.c inspection.
+ * Region 0 guards 0x00000000..0xDFFFFFFF (including uninitialized 0x70000000
+ * OCTOSPI2, 0x90000000 OCTOSPI1, 0xC0000000/0xD0000000 FMC SDRAM, and unmapped
+ * AXI holes) as No-Access / XN=1 to block speculative cache linefills; SubRegion 7
+ * (0xE0000000..0xFFFFFFFF PPB/System) uses MPU_PRIVILEGED_DEFAULT. Higher regions
+ * enable valid on-chip memories with S=0 (Not-Shareable) so Cortex-M7 L1 D-Cache
+ * operates in true WT (Flash) and WBWA (AXI/D2/D3 SRAMs), matching stm32h7_cache.c
+ * inspection.
  */
 static void stm32h7_configure_mpu(void)
 {
@@ -342,13 +343,109 @@ os_result stm32h7_mpu_config_external_ram(uint8_t region_number,
   return OS_RESULT_OK;
 }
 
+os_result stm32h7_mpu_validate_external_flash(uint8_t region_number,
+                                              uint32_t base_addr,
+                                              uint32_t size_bytes)
+{
+  bool size_ok = false;
+  uint64_t end_addr;
+  uint32_t win_start;
+  uint64_t win_end;
+
+  if (region_number == MPU_REGION_NUMBER12)
+    {
+      win_start = UINT32_C(0x90000000);
+      win_end   = UINT64_C(0xA0000000);
+    }
+  else if (region_number == MPU_REGION_NUMBER13)
+    {
+      win_start = UINT32_C(0x70000000);
+      win_end   = UINT64_C(0x80000000);
+    }
+  else
+    {
+      return (os_result){ OS_INVALID_ARGUMENT, OS_DOMAIN_MEMORY, 0u, 11u };
+    }
+
+  (void)stm32h7_mpu_size_encoding(size_bytes, &size_ok);
+  if (!size_ok)
+    {
+      return (os_result){ OS_INVALID_ARGUMENT, OS_DOMAIN_MEMORY, 0u, 12u };
+    }
+
+  if ((base_addr & (size_bytes - 1u)) != 0u)
+    {
+      return (os_result){ OS_ALIGNMENT_ERROR, OS_DOMAIN_MEMORY, 0u, 13u };
+    }
+
+  end_addr = (uint64_t)base_addr + (uint64_t)size_bytes;
+  if (base_addr < win_start || end_addr > win_end)
+    {
+      return (os_result){ OS_INVALID_ARGUMENT, OS_DOMAIN_MEMORY, 0u, 14u };
+    }
+
+  return OS_RESULT_OK;
+}
+
+os_result stm32h7_mpu_config_external_flash(uint8_t region_number,
+                                            uint32_t base_addr,
+                                            uint32_t size_bytes,
+                                            bool allow_execute)
+{
+  MPU_Region_InitTypeDef reg = { 0 };
+  bool size_ok = false;
+  uint8_t mpu_size;
+  irqstate_t flags;
+  os_result res;
+
+  res = stm32h7_mpu_validate_external_flash(region_number,
+                                            base_addr,
+                                            size_bytes);
+  if (res.code != OS_OK)
+    {
+      return res;
+    }
+
+  mpu_size = stm32h7_mpu_size_encoding(size_bytes, &size_ok);
+  if (!size_ok)
+    {
+      return (os_result){ OS_INVALID_ARGUMENT, OS_DOMAIN_MEMORY, 0u, 12u };
+    }
+
+  reg.Enable           = MPU_REGION_ENABLE;
+  reg.Number           = region_number;
+  reg.BaseAddress      = base_addr;
+  reg.Size             = mpu_size;
+  reg.SubRegionDisable = 0x00u;
+  reg.AccessPermission = MPU_REGION_PRIV_RO_URO;
+  reg.DisableExec      = allow_execute ? MPU_INSTRUCTION_ACCESS_ENABLE :
+                                         MPU_INSTRUCTION_ACCESS_DISABLE;
+  /* Normal Write-Through, Not-Shareable (TEX=0, C=1, B=0, S=0), matching R2 */
+  reg.TypeExtField     = MPU_TEX_LEVEL0;
+  reg.IsCacheable      = MPU_ACCESS_CACHEABLE;
+  reg.IsBufferable     = MPU_ACCESS_NOT_BUFFERABLE;
+  reg.IsShareable      = MPU_ACCESS_NOT_SHAREABLE;
+
+  flags = up_irq_save();
+  __DMB();
+  HAL_MPU_Disable();
+  HAL_MPU_ConfigRegion(&reg);
+  HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+  __DSB();
+  __ISB();
+  up_irq_restore(flags);
+  return OS_RESULT_OK;
+}
+
 void stm32h7_mpu_disable_region(uint8_t region_number)
 {
   MPU_Region_InitTypeDef reg = { 0 };
   irqstate_t flags;
 
   if (region_number != MPU_REGION_NUMBER10 &&
-      region_number != MPU_REGION_NUMBER11)
+      region_number != MPU_REGION_NUMBER11 &&
+      region_number != MPU_REGION_NUMBER12 &&
+      region_number != MPU_REGION_NUMBER13)
     {
       return;
     }
@@ -364,6 +461,49 @@ void stm32h7_mpu_disable_region(uint8_t region_number)
   __DSB();
   __ISB();
   up_irq_restore(flags);
+}
+
+void stm32h7_enable_io_compensation(void)
+{
+  uint32_t tries;
+
+  /* RM0468 §12.3.7: Enable SYSCFG clock first so CCCSR read is valid */
+  __HAL_RCC_SYSCFG_CLK_ENABLE();
+  __DSB();
+
+  if ((SYSCFG->CCCSR & SYSCFG_CCCSR_READY) != 0u)
+    {
+      return;
+    }
+
+  /* CSI clock is required by the STM32H7 I/O compensation cell */
+  __HAL_RCC_CSI_ENABLE();
+  for (tries = 0u; tries < 2000u; tries++)
+    {
+      if (__HAL_RCC_GET_FLAG(RCC_FLAG_CSIRDY) != 0u)
+        {
+          break;
+        }
+
+      up_udelay(10u);
+    }
+
+  if (__HAL_RCC_GET_FLAG(RCC_FLAG_CSIRDY) == 0u)
+    {
+      return;
+    }
+
+  /* Enable standard I/O compensation cell only (NEVER set HSLV at 3.3V) */
+  HAL_EnableCompensationCell();
+  for (tries = 0u; tries < 2000u; tries++)
+    {
+      if ((SYSCFG->CCCSR & SYSCFG_CCCSR_READY) != 0u)
+        {
+          return;
+        }
+
+      up_udelay(10u);
+    }
 }
 
 static noinstrument_function void clear_range(uint8_t *start, uint8_t *end)
@@ -729,6 +869,19 @@ static uint32_t hal_pll3_p_hz(void)
   return pll3.PLL3_P_Frequency;
 }
 
+static uint32_t hal_pll3_r_hz(void)
+{
+  PLL3_ClocksTypeDef pll3;
+  if (!__HAL_RCC_GET_FLAG(RCC_FLAG_PLL3RDY) ||
+      !LL_RCC_PLL3R_IsEnabled())
+    {
+      return 0u;
+    }
+
+  HAL_RCCEx_GetPLL3ClockFreq(&pll3);
+  return pll3.PLL3_R_Frequency;
+}
+
 static uint32_t hal_clkp_hz(void)
 {
   switch (__HAL_RCC_GET_CLKP_SOURCE())
@@ -941,7 +1094,160 @@ uint32_t stm32h7_periph_clock_hz(uint64_t hal_periph_clk)
         }
     }
 
+  if (hal_periph_clk == RCC_PERIPHCLK_OSPI)
+    {
+      switch (__HAL_RCC_GET_OSPI_SOURCE())
+        {
+          case RCC_OSPICLKSOURCE_D1HCLK:
+            return HAL_RCC_GetHCLKFreq();
+          case RCC_OSPICLKSOURCE_PLL:
+            return hal_pll1_q_hz();
+          case RCC_OSPICLKSOURCE_PLL2:
+            return hal_pll2_r_hz();
+          case RCC_OSPICLKSOURCE_CLKP:
+            return hal_clkp_hz();
+          default:
+            return 0u;
+        }
+    }
+
+  if (hal_periph_clk == RCC_PERIPHCLK_I2C123)
+    {
+      switch (__HAL_RCC_GET_I2C123_SOURCE())
+        {
+          case RCC_I2C123CLKSOURCE_D2PCLK1:
+            return HAL_RCC_GetPCLK1Freq();
+          case RCC_I2C123CLKSOURCE_PLL3:
+            return hal_pll3_r_hz();
+          case RCC_I2C123CLKSOURCE_HSI:
+            return hal_hsi_ker_hz();
+          case RCC_I2C123CLKSOURCE_CSI:
+            return __HAL_RCC_GET_FLAG(RCC_FLAG_CSIRDY) ?
+                   (uint32_t)CSI_VALUE : 0u;
+          default:
+            return 0u;
+        }
+    }
+
+  if (hal_periph_clk == RCC_PERIPHCLK_I2C4)
+    {
+      switch (__HAL_RCC_GET_I2C4_SOURCE())
+        {
+          case RCC_I2C4CLKSOURCE_D3PCLK1:
+            return HAL_RCCEx_GetD3PCLK1Freq();
+          case RCC_I2C4CLKSOURCE_PLL3:
+            return hal_pll3_r_hz();
+          case RCC_I2C4CLKSOURCE_HSI:
+            return hal_hsi_ker_hz();
+          case RCC_I2C4CLKSOURCE_CSI:
+            return __HAL_RCC_GET_FLAG(RCC_FLAG_CSIRDY) ?
+                   (uint32_t)CSI_VALUE : 0u;
+          default:
+            return 0u;
+        }
+    }
+
+  if (hal_periph_clk == RCC_PERIPHCLK_ADC)
+    {
+#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
+      if (g_stm32h7_clock_config.adc_source == STM32H7_ADC_CLK_NONE)
+        {
+          return 0u;
+        }
+#endif
+      switch (__HAL_RCC_GET_ADC_SOURCE())
+        {
+          case RCC_ADCCLKSOURCE_PLL2:
+            return hal_pll2_p_hz();
+          case RCC_ADCCLKSOURCE_PLL3:
+            return hal_pll3_r_hz();
+          case RCC_ADCCLKSOURCE_CLKP:
+            return hal_clkp_hz();
+          default:
+            return 0u;
+        }
+    }
+
+  if (hal_periph_clk == RCC_PERIPHCLK_FDCAN)
+    {
+#ifdef CONFIG_TYPED_DRIVER_FRAMEWORK
+      if (g_stm32h7_clock_config.fdcan_source == STM32H7_FDCAN_CLK_NONE)
+        {
+          return 0u;
+        }
+#endif
+      switch (__HAL_RCC_GET_FDCAN_SOURCE())
+        {
+          case RCC_FDCANCLKSOURCE_HSE:
+            return __HAL_RCC_GET_FLAG(RCC_FLAG_HSERDY) ?
+                   (uint32_t)HSE_VALUE : 0u;
+          case RCC_FDCANCLKSOURCE_PLL:
+            return hal_pll1_q_hz();
+          case RCC_FDCANCLKSOURCE_PLL2:
+            return hal_pll2_q_hz();
+          default:
+            return 0u;
+        }
+    }
+
   return HAL_RCCEx_GetPeriphCLKFreq(hal_periph_clk);
+}
+
+uint32_t stm32h7_tim_clock_hz(uint8_t apb_bus)
+{
+  uint32_t pclk;
+  uint32_t ppre;
+  uint32_t timpre = LL_RCC_GetTIMPrescaler();
+
+  if (apb_bus == 1u)
+    {
+      pclk = HAL_RCC_GetPCLK1Freq();
+      ppre = LL_RCC_GetAPB1Prescaler();
+      if (timpre == LL_RCC_TIM_PRESCALER_FOUR_TIMES)
+        {
+          if (ppre == LL_RCC_APB1_DIV_1 ||
+              ppre == LL_RCC_APB1_DIV_2 ||
+              ppre == LL_RCC_APB1_DIV_4)
+            {
+              return HAL_RCC_GetHCLKFreq();
+            }
+
+          return pclk * 4u;
+        }
+
+      return ppre == LL_RCC_APB1_DIV_1 ? pclk : (pclk * 2u);
+    }
+
+  if (apb_bus == 2u)
+    {
+      pclk = HAL_RCC_GetPCLK2Freq();
+      ppre = LL_RCC_GetAPB2Prescaler();
+      if (timpre == LL_RCC_TIM_PRESCALER_FOUR_TIMES)
+        {
+          if (ppre == LL_RCC_APB2_DIV_1 ||
+              ppre == LL_RCC_APB2_DIV_2 ||
+              ppre == LL_RCC_APB2_DIV_4)
+            {
+              return HAL_RCC_GetHCLKFreq();
+            }
+
+          return pclk * 4u;
+        }
+
+      return ppre == LL_RCC_APB2_DIV_1 ? pclk : (pclk * 2u);
+    }
+
+  return 0u;
+}
+
+uint32_t stm32h7_adc_clock_hz(void)
+{
+  return stm32h7_periph_clock_hz(RCC_PERIPHCLK_ADC);
+}
+
+uint32_t stm32h7_fdcan_clock_hz(void)
+{
+  return stm32h7_periph_clock_hz(RCC_PERIPHCLK_FDCAN);
 }
 
 #ifdef CONFIG_ARMV7M_SYSTICK

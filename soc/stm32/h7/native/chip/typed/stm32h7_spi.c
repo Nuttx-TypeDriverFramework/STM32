@@ -21,7 +21,6 @@
 #include <stm32h7_cmsis.h>
 #include <stm32h7xx_ll_spi.h>
 
-#define STM32H7_MAX_SPI_PORTS 6u
 #define STM32H7_SPI_MAX_TSIZE 32768u
 #define SPI_HW_RES(c)         ((os_result){ (c), OS_DOMAIN_SPI, 0u, 0u })
 
@@ -56,7 +55,10 @@ typedef struct stm32h7_spi_port
   bool                                    in_use;
 } stm32h7_spi_port;
 
-static stm32h7_spi_port g_spi_ports[STM32H7_MAX_SPI_PORTS];
+_Static_assert(sizeof(stm32h7_spi_port) <= sizeof(stm32h7_spi_priv_storage),
+               "stm32h7_spi_priv_storage too small");
+_Static_assert(_Alignof(stm32h7_spi_port) <= _Alignof(stm32h7_spi_priv_storage),
+               "stm32h7_spi_priv_storage alignment insufficient");
 
 static inline bool deadline_expired(os_deadline deadline)
 {
@@ -436,6 +438,7 @@ static os_result stm32h7_spi_configure(os_spi_backend *hw,
 {
   stm32h7_spi_port *port = OS_CONTAINER_OF(hw, stm32h7_spi_port, backend);
   const os_spi_family_config_t *fam_cfg;
+  uint64_t kernel_hz64 = 0u;
   uint32_t kernel_hz;
   uint32_t target_hz;
   uint32_t actual_hz = 0u;
@@ -458,11 +461,12 @@ static os_result stm32h7_spi_configure(os_spi_backend *hw,
       target_hz = fam_cfg->max_hz;
     }
 
-  kernel_hz = stm32h7_periph_clock_hz(port->hw_cfg->hal_periph_clk);
-  if (kernel_hz == 0u)
+  if (os_device_clock_rate_hz(port->dev, 0u, &kernel_hz64).code != OS_OK ||
+      kernel_hz64 == 0u || kernel_hz64 > UINT32_MAX)
     {
       return SPI_HW_RES(OS_UNAVAILABLE);
     }
+  kernel_hz = (uint32_t)kernel_hz64;
 
   mbr = choose_baud_prescaler(kernel_hz, target_hz, &actual_hz);
 
@@ -882,19 +886,71 @@ static const os_spi_backend_ops g_stm32h7_spi_ops =
   .shutdown  = stm32h7_spi_shutdown
 };
 
+static const struct stm32h7_irq_config *spi_find_irq_config(
+    const os_device_desc *dev)
+{
+  uint32_t i;
+
+  if (dev == NULL || dev->resources == NULL)
+    {
+      return NULL;
+    }
+
+  for (i = 0u; i < dev->resource_count; i++)
+    {
+      if (dev->resources[i].kind == OS_RESOURCE_IRQ &&
+          dev->resources[i].config != NULL &&
+          dev->resources[i].config_size >= sizeof(struct stm32h7_irq_config))
+        {
+          return (const struct stm32h7_irq_config *)(uintptr_t)
+              dev->resources[i].config;
+        }
+    }
+
+  return NULL;
+}
+
+#ifdef CONFIG_OS_DMA
+static uint32_t spi_count_dma_resources(const os_device_desc *dev)
+{
+  uint32_t count = 0u;
+  uint32_t i;
+
+  if (dev == NULL || dev->resources == NULL)
+    {
+      return 0u;
+    }
+
+  for (i = 0u; i < dev->resource_count; i++)
+    {
+      if (dev->resources[i].kind == OS_RESOURCE_DMA &&
+          dev->resources[i].config != NULL)
+        {
+          count++;
+        }
+    }
+
+  return count;
+}
+#endif
+
 static os_result stm32h7_spi_probe(
     const os_device_desc *dev,
     const struct stm32h7_spi_driver_config *cfg)
 {
   const os_spi_family_config_t *fam_cfg;
-  stm32h7_spi_port *port = NULL;
+  stm32h7_spi_port *port;
   bool irq_attached = false;
   os_result res;
-  uint32_t i;
 
   if (dev == NULL || cfg == NULL || cfg->instance == NULL)
     {
       return SPI_HW_RES(OS_INVALID_ARGUMENT);
+    }
+
+  if (dev->drv_priv == 0u)
+    {
+      return SPI_HW_RES(OS_UNAVAILABLE);
     }
 
   fam_cfg = (const os_spi_family_config_t *)(uintptr_t)dev->family_config;
@@ -903,26 +959,7 @@ static os_result stm32h7_spi_probe(
       return SPI_HW_RES(OS_CONFIG_CONFLICT);
     }
 
-  for (i = 0u; i < STM32H7_MAX_SPI_PORTS; i++)
-    {
-      if (g_spi_ports[i].in_use &&
-          g_spi_ports[i].hw_cfg != NULL &&
-          g_spi_ports[i].hw_cfg->instance == cfg->instance)
-        {
-          port = &g_spi_ports[i];
-          break;
-        }
-      if (!g_spi_ports[i].in_use && port == NULL)
-        {
-          port = &g_spi_ports[i];
-        }
-    }
-
-  if (port == NULL)
-    {
-      return SPI_HW_RES(OS_NO_MEMORY);
-    }
-
+  port = (stm32h7_spi_port *)dev->drv_priv;
   memset(port, 0, sizeof(*port));
   port->in_use              = true;
   port->dev                 = dev;
@@ -938,7 +975,7 @@ static os_result stm32h7_spi_probe(
   if (fam_cfg->dma.tx_mode == OS_TRANSPORT_DMA ||
       fam_cfg->dma.rx_mode == OS_TRANSPORT_DMA)
     {
-      if (cfg->rx_dma == NULL || cfg->tx_dma == NULL)
+      if (spi_count_dma_resources(dev) < 2u)
         {
           memset(port, 0, sizeof(*port));
           return SPI_HW_RES(OS_CONFIG_CONFLICT);
@@ -970,7 +1007,11 @@ static os_result stm32h7_spi_probe(
       /* H9: roll back IRQ attach on probe failure */
       if (irq_attached)
         {
-          stm32h7_irq_detach(cfg->irqn);
+          const struct stm32h7_irq_config *irq_cfg = spi_find_irq_config(dev);
+          if (irq_cfg != NULL)
+            {
+              stm32h7_irq_detach(irq_cfg->irqn);
+            }
         }
       memset(port, 0, sizeof(*port));
       return SPI_HW_RES(OS_CONFIG_CONFLICT);
@@ -979,6 +1020,7 @@ static os_result stm32h7_spi_probe(
   return OS_RESULT_OK;
 }
 
-OS_DRIVER(stm32h7_spi_driver,
-          struct stm32h7_spi_driver_config,
-          stm32h7_spi_probe);
+OS_DRIVER_WITH_PRIV(stm32h7_spi_driver,
+                    struct stm32h7_spi_driver_config,
+                    stm32h7_spi_priv_storage,
+                    stm32h7_spi_probe);

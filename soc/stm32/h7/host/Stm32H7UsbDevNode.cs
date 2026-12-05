@@ -5,7 +5,7 @@ using ST.STM32.STM32H7.STM32H723;
 
 namespace ST.STM32.STM32H7.Host;
 
-public sealed class Stm32H7UsbDevNode : UsbDevNodeBase
+public sealed class Stm32H7UsbDevNode : UsbDevNodeBase, IStm32H7ClockConsumer
 {
     private const string VariantHeader = Stm32H7Providers.VariantHeader;
     private const string UsbDeviceHeader = "<arch/chip/stm32h7_usb_device.h>";
@@ -44,7 +44,8 @@ public sealed class Stm32H7UsbDevNode : UsbDevNodeBase
         SupportsPoll: false,
         SupportsIrq: true,
         SupportsDma: true,
-        SupportedMasterMask: 1UL << (int)PartSelection.Usb1OtgHsDmaMasterId);
+        SupportedMasterMask: 1UL << (int)PartSelection.Usb1OtgHsDmaMasterId,
+        PrivStateType: new CType("stm32h7_usb_device_priv_storage", UsbDeviceHeader));
 
     private readonly string? bufferMemoryDomain;
 
@@ -262,7 +263,7 @@ public sealed class Stm32H7UsbDevNode : UsbDevNodeBase
             }
 
             // 2. GPIO pinmux resource
-            var pinEntries = new List<CValue>(16);
+            var pinSpecs = new List<CValue>(16);
             var pinKeys = new List<ResourceKey>(16);
 
             void AddAfPin(ChipPin? pin, string signalSuffix, int pullKind = 0)
@@ -271,7 +272,7 @@ public sealed class Stm32H7UsbDevNode : UsbDevNodeBase
                     return;
                 string sig = Instance.SignalPrefix + signalSuffix;
                 uint af = TryLookupAf(pin, sig);
-                pinEntries.Add(Stm32H7Providers.BuildPinEntry(
+                pinSpecs.Add(Stm32H7Providers.BuildPinSpec(
                     pin,
                     alternate: af,
                     mode: Stm32H7GpioPinMode.AlternatePushPull,
@@ -305,7 +306,7 @@ public sealed class Stm32H7UsbDevNode : UsbDevNodeBase
 
             if (VbusSensePin is { } vbusPin)
             {
-                pinEntries.Add(Stm32H7Providers.BuildPinEntry(
+                pinSpecs.Add(Stm32H7Providers.BuildPinSpec(
                     vbusPin,
                     alternate: 0u,
                     mode: Stm32H7GpioPinMode.Input,
@@ -314,15 +315,12 @@ public sealed class Stm32H7UsbDevNode : UsbDevNodeBase
                 pinKeys.Add(new ResourceKey("pin", vbusPin.GpioName));
             }
 
-            if (pinEntries.Count > 0)
+            if (pinSpecs.Count > 0)
             {
-                var pinCfg = new CStruct(
-                    Stm32H7Providers.Gpio.ConfigType,
-                    [
-                        new CField("entries", new CArray(Stm32H7Providers.PinEntryType, pinEntries)),
-                        new CField("entry_count", new CInt((ulong)pinEntries.Count, CIntKind.U32))
-                    ]);
-                yield return new ResourceUse(Stm32H7Providers.Gpio, pinCfg, pinKeys);
+                yield return new ResourceUse(
+                    Stm32H7Providers.Gpio,
+                    Stm32H7Providers.BuildGpioConfig(pinSpecs),
+                    pinKeys);
             }
 
             // 3. NVIC IRQ resource (OTG_HS_IRQn = 77)
@@ -375,6 +373,48 @@ public sealed class Stm32H7UsbDevNode : UsbDevNodeBase
                     new CField("vbus_sensing_enable", new CBool(VbusSensing)),
                     new CField("dma_enable", new CBool(Transport == TransportMode.Dma))
                 ]);
+        }
+    }
+
+    public void ValidateAgainstClockPlan(Stm32H7ClockPlan plan, ValidationContext ctx)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(ctx);
+
+        if (Phy != UsbPhyKind.EmbeddedFs)
+            return;
+
+        uint fwUsbHz = plan.UsbKernelHz(Instance);
+        if (!H723ClockPlan.IsUsbHzInRange(fwUsbHz))
+        {
+            ctx.Error(Source, "OSCFG_CLOCK_CONFLICT",
+                $"USB '{Name}' ({Instance.Name}) Embedded FS PHY requires a firmware 48 MHz +/- 0.25% USB clock (UsbSource = Hsi48, Pll3Q, or Pll1Q), got {fwUsbHz} Hz.");
+            return;
+        }
+        uint devUsbHz = Clock.HasZeroDivider() ? fwUsbHz : Clock.Plan.UsbKernelHz(Instance);
+        if (devUsbHz != fwUsbHz)
+        {
+            ctx.Error(Source, "OSCFG_CLOCK_CONFLICT",
+                $"USB '{Name}' ({Instance.Name}) expects kernel clock {devUsbHz} Hz, which conflicts with firmware USB clock {fwUsbHz} Hz compiled from the main board.");
+        }
+    }
+
+    internal static void ValidateAlsoSupportClock(
+        Stm32H7FirmwareClockContext fwClock,
+        SourceRef source,
+        ValidationContext ctx)
+    {
+        bool hasAnyUsbDev = fwClock.AllFirmwareDevices.Any(d => d is Stm32H7UsbDevNode);
+        bool hasOnlyUlpiUsbDev = hasAnyUsbDev &&
+            fwClock.AllFirmwareDevices.OfType<Stm32H7UsbDevNode>().All(u => u.Phy == UsbPhyKind.ExternalUlpiHs);
+        if (hasOnlyUlpiUsbDev)
+            return;
+
+        uint fwUsbHz = fwClock.Plan.UsbKerHz;
+        if (!H723ClockPlan.IsUsbHzInRange(fwUsbHz))
+        {
+            ctx.Error(source, "OSCFG_CLOCK_CONFLICT",
+                $"Firmware.AlsoSupport includes STM32H7_USB_DEVICE (FS capable), which requires a firmware 48 MHz +/- 0.25% USB clock (UsbSource = Hsi48, Pll3Q, or Pll1Q), got {fwUsbHz} Hz.");
         }
     }
 

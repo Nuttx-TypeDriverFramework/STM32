@@ -34,7 +34,6 @@ struct stm32h7_fmc_sdram_hw_config
   bool     read_burst;
   bool     write_protection;
   bool     allow_execute;
-  bool     add_to_heap;
 };
 
 OS_DRIVER_DECLARE(stm32h7_fmc_sdram_driver, struct stm32h7_fmc_sdram_hw_config);
